@@ -9,6 +9,7 @@ struct AdvertisementListView: View {
     @State private var sortOrder: AdSortOrder = .newest
     @State private var searchText = ""
     @State private var showCreateAd = false
+    @State private var showFilter = false
     
     var body: some View {
         NavigationStack {
@@ -23,11 +24,12 @@ struct AdvertisementListView: View {
                         todayCount: adManager.todayViewCount,
                         dailyLimit: adManager.dailyAdLimit,
                         totalAds: adManager.advertisements.count,
-                        onCreateAd: { showCreateAd = true }
+                        onCreateAd: { showCreateAd = true },
+                        showFilter: $showFilter
                     )
                     
                     // 検索バー
-                    SearchBar(text: $searchText)
+                    AdSearchBar(text: $searchText)
                         .padding(.horizontal)
                         .padding(.vertical, 8)
                     
@@ -107,27 +109,9 @@ struct AdvertisementListView: View {
     }
 }
 
-// MARK: - 背景
-
-struct AdListBackground: View {
-    var body: some View {
-        LinearGradient(
-            colors: [
-                Color(red: 0.15, green: 0.08, blue: 0.05),
-                Color(red: 0.10, green: 0.06, blue: 0.03),
-                Color(red: 0.08, green: 0.05, blue: 0.02)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
-}
-
-// MARK: - ヘッダー
-
 // MARK: - 検索バー
 
-struct SearchBar: View {
+struct AdSearchBar: View {
     @Binding var text: String
     
     var body: some View {
@@ -153,11 +137,30 @@ struct SearchBar: View {
     }
 }
 
+// MARK: - 背景
+
+struct AdListBackground: View {
+    var body: some View {
+        LinearGradient(
+            colors: [
+                Color(red: 0.15, green: 0.08, blue: 0.05),
+                Color(red: 0.10, green: 0.06, blue: 0.03),
+                Color(red: 0.08, green: 0.05, blue: 0.02)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+}
+
+// MARK: - ヘッダー
+
 struct AdListHeader: View {
     let todayCount: Int
     let dailyLimit: Int
     let totalAds: Int
     let onCreateAd: () -> Void
+    var showFilter: Binding<Bool> = .constant(false)
     
     var body: some View {
         VStack(spacing: 12) {
@@ -178,6 +181,12 @@ struct AdListHeader: View {
                     Image(systemName: "plus.circle.fill")
                         .font(.title2)
                         .foregroundColor(.orange)
+                }
+                
+                Button(action: { showFilter.wrappedValue.toggle() }) {
+                    Image(systemName: showFilter.wrappedValue ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.title2)
+                        .foregroundColor(.white)
                 }
                 
                 // 残り表示数
@@ -674,11 +683,11 @@ struct AdStatsCard: View {
     
     var body: some View {
         HStack(spacing: 0) {
-            StatItem(icon: "eye.fill", value: "\(advertisement.viewCount)", label: "閲覧", color: .blue)
+            StatItem(icon: "eye.fill", label: "閲覧", value: "\(advertisement.viewCount)", color: .blue)
             Divider().background(Color.white.opacity(0.2)).frame(height: 40)
-            StatItem(icon: "arrow.up.circle.fill", value: "\(advertisement.boostCount)", label: "ブースト", color: .orange)
+            StatItem(icon: "arrow.up.circle.fill", label: "ブースト", value: "\(advertisement.boostCount)", color: .orange)
             Divider().background(Color.white.opacity(0.2)).frame(height: 40)
-            StatItem(icon: "clock", value: advertisement.timeRemaining, label: "残り時間", color: .green)
+            StatItem(icon: "clock", label: "残り時間", value: advertisement.timeRemaining, color: .green)
         }
         .padding()
         .background(
@@ -686,28 +695,6 @@ struct AdStatsCard: View {
                 .fill(Color.white.opacity(0.1))
         )
         .padding(.horizontal)
-    }
-}
-
-struct StatItem: View {
-    let icon: String
-    let value: String
-    let label: String
-    let color: Color
-    
-    var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.title2)
-                .foregroundColor(color)
-            Text(value)
-                .font(.headline)
-                .foregroundColor(.white)
-            Text(label)
-                .font(.caption2)
-                .foregroundColor(.white.opacity(0.6))
-        }
-        .frame(maxWidth: .infinity)
     }
 }
 
@@ -1014,3 +1001,4 @@ struct CreateAdvertisementView: View {
         )
     }
 }
+

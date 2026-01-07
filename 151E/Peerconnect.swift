@@ -49,7 +49,7 @@ class MultipeerManager: NSObject, ObservableObject {
     @Published var unverifiedMessageCount: Int = 0
     
     // 待機中のユーザー（スレッドID -> ユーザー名のセット）
-    @Published var typingUsers: [UUID: Set<String>] = []
+    @Published var typingUsers: [UUID: Set<String>] = [:]
     
     // ウォッチパーティー状態（スレッドID -> 状態）
     @Published var watchPartyStates: [UUID: WatchPartyState] = [:]
