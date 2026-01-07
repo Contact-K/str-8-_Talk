@@ -365,19 +365,415 @@ struct SettingsView: View {
     @Binding var isConnected: Bool
     @ObservedObject var friendManager = FriendManager.shared
     @ObservedObject var adManager = AdvertisementManager.shared
+    @State private var showSavedThreads = false
+    @State private var savedThreads: [Thread] = []
     
     var body: some View {
-        Form {
-            Section("接続状態") {
-                HStack { Text("接続中のピア"); Spacer(); Text("\(multipeerManager.connectedPeers.count)").foregroundColor(.secondary) }
-                Toggle("P2P接続", isOn: $isConnected).onChange(of: isConnected) { _, nv in if nv { multipeerManager.startAdvertising(); multipeerManager.startBrowsing() } else { multipeerManager.stopAll() } }
-                NavigationLink(destination: P2PDebugView(multipeerManager: multipeerManager)) { HStack { Image(systemName: "ladybug.fill").foregroundColor(.red); Text("P2Pデバッグ") } }
+        ZStack {
+            // 背景グラデーション
+            LinearGradient(
+                colors: [
+                    Color(red: 0.08, green: 0.10, blue: 0.20),
+                    Color(red: 0.05, green: 0.08, blue: 0.18)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+            
+            ScrollView {
+                VStack(spacing: 24) {
+                    // ヘッダー
+                    SettingsHeader()
+                    
+                    // 接続状態カード
+                    SettingsCard {
+                        VStack(spacing: 16) {
+                            HStack {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                                    .font(.title2)
+                                    .foregroundColor(.cyan)
+                                Text("接続状態")
+                                    .font(.headline.weight(.bold))
+                                    .foregroundColor(.white)
+                                Spacer()
+                            }
+                            
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("接続中のピア")
+                                        .font(.subheadline)
+                                        .foregroundColor(.white.opacity(0.7))
+                                    Text("\(multipeerManager.connectedPeers.count)人")
+                                        .font(.title2.weight(.bold))
+                                        .foregroundColor(multipeerManager.connectedPeers.isEmpty ? .orange : .green)
+                                }
+                                
+                                Spacer()
+                                
+                                Toggle("", isOn: $isConnected)
+                                    .labelsHidden()
+                                    .tint(.cyan)
+                                    .onChange(of: isConnected) { _, newValue in
+                                        if newValue {
+                                            multipeerManager.startAdvertising()
+                                            multipeerManager.startBrowsing()
+                                        } else {
+                                            multipeerManager.stopAll()
+                                        }
+                                    }
+                            }
+                        }
+                    }
+                    
+                    // 保存スレッドカード
+                    SettingsCard {
+                        VStack(spacing: 16) {
+                            HStack {
+                                Image(systemName: "archivebox.fill")
+                                    .font(.title2)
+                                    .foregroundColor(.purple)
+                                Text("保存スレッド")
+                                    .font(.headline.weight(.bold))
+                                    .foregroundColor(.white)
+                                Spacer()
+                                Button(action: {
+                                    loadSavedThreads()
+                                    showSavedThreads = true
+                                }) {
+                                    HStack(spacing: 4) {
+                                        Text("閲覧")
+                                            .font(.caption.weight(.semibold))
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2)
+                                    }
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.purple.opacity(0.3))
+                                    .clipShape(Capsule())
+                                }
+                            }
+                            
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("保存済み")
+                                        .font(.subheadline)
+                                        .foregroundColor(.white.opacity(0.7))
+                                    Text("\(savedThreads.count)件")
+                                        .font(.title2.weight(.bold))
+                                        .foregroundColor(.purple)
+                                }
+                                
+                                Spacer()
+                                
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    Text("アクティブ")
+                                        .font(.subheadline)
+                                        .foregroundColor(.white.opacity(0.7))
+                                    Text("\(multipeerManager.threads.count)件")
+                                        .font(.title2.weight(.bold))
+                                        .foregroundColor(.cyan)
+                                }
+                            }
+                        }
+                    }
+                    
+                    // フレンド統計カード
+                    SettingsCard {
+                        VStack(spacing: 16) {
+                            HStack {
+                                Image(systemName: "person.2.fill")
+                                    .font(.title2)
+                                    .foregroundColor(.blue)
+                                Text("フレンド")
+                                    .font(.headline.weight(.bold))
+                                    .foregroundColor(.white)
+                                Spacer()
+                            }
+                            
+                            HStack(spacing: 20) {
+                                StatItem(
+                                    icon: "person.2.fill",
+                                    label: "総数",
+                                    value: "\(friendManager.totalFriends)",
+                                    color: .blue
+                                )
+                                
+                                StatItem(
+                                    icon: "location.fill",
+                                    label: "近く",
+                                    value: "\(friendManager.nearbyFriends)",
+                                    color: .green
+                                )
+                                
+                                StatItem(
+                                    icon: "checkmark.shield.fill",
+                                    label: "信頼",
+                                    value: "\(friendManager.trustedFriends)",
+                                    color: .green
+                                )
+                            }
+                        }
+                    }
+                    
+                    // 広告統計カード
+                    SettingsCard {
+                        VStack(spacing: 16) {
+                            HStack {
+                                Image(systemName: "megaphone.fill")
+                                    .font(.title2)
+                                    .foregroundColor(.orange)
+                                Text("広告")
+                                    .font(.headline.weight(.bold))
+                                    .foregroundColor(.white)
+                                Spacer()
+                            }
+                            
+                            HStack(spacing: 20) {
+                                StatItem(
+                                    icon: "megaphone.fill",
+                                    label: "受信済み",
+                                    value: "\(adManager.advertisements.count)",
+                                    color: .orange
+                                )
+                                
+                                StatItem(
+                                    icon: "eye.fill",
+                                    label: "今日",
+                                    value: "\(adManager.todayViewCount)/\(adManager.dailyAdLimit)",
+                                    color: .yellow
+                                )
+                            }
+                        }
+                    }
+                    
+                    // アクションカード
+                    SettingsCard {
+                        VStack(spacing: 12) {
+                            Button(action: {
+                                if let url = URL(string: UIApplication.openSettingsURLString) {
+                                    UIApplication.shared.open(url)
+                                }
+                            }) {
+                                HStack {
+                                    Image(systemName: "gear")
+                                        .font(.title3)
+                                    Text("設定アプリを開く")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.caption)
+                                }
+                                .foregroundColor(.white)
+                                .padding()
+                                .background(Color.white.opacity(0.1))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                        }
+                    }
+                }
+                .padding()
             }
-            Section("権限設定") { Button(action: { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }) { HStack { Image(systemName: "gear"); Text("設定アプリを開く") } } }
-            Section("フレンド") { HStack { Label("総フレンド数", systemImage: "person.2.fill"); Spacer(); Text("\(friendManager.totalFriends)").foregroundColor(.blue) }; HStack { Label("近くのフレンド", systemImage: "location.fill"); Spacer(); Text("\(friendManager.nearbyFriends)").foregroundColor(.green) } }
-            Section("広告") { HStack { Label("受信済み広告", systemImage: "megaphone.fill"); Spacer(); Text("\(adManager.advertisements.count)").foregroundColor(.orange) }; HStack { Label("今日の表示", systemImage: "eye.fill"); Spacer(); Text("\(adManager.todayViewCount) / \(adManager.dailyAdLimit)").foregroundColor(.secondary) } }
-            Section("ストレージ") { HStack { Text("保存済みスレッド"); Spacer(); Text("\(multipeerManager.threads.count)").foregroundColor(.secondary) } }
-        }.navigationTitle("設定")
+        }
+        .navigationTitle("設定")
+        .navigationBarTitleDisplayMode(.large)
+        .onAppear {
+            loadSavedThreads()
+        }
+        .sheet(isPresented: $showSavedThreads) {
+            SavedThreadsView(threads: savedThreads, multipeerManager: multipeerManager)
+        }
+    }
+    
+    private func loadSavedThreads() {
+        savedThreads = StorageManager.shared.fetchAllThreads()
+    }
+}
+
+// MARK: - 設定カード
+
+struct SettingsCard<Content: View>: View {
+    let content: Content
+    
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+    
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+        }
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: 20)
+                .fill(Color.white.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20)
+                        .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                )
+        )
+    }
+}
+
+// MARK: - 統計アイテム
+
+struct StatItem: View {
+    let icon: String
+    let label: String
+    let value: String
+    let color: Color
+    
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundColor(color)
+            Text(value)
+                .font(.title3.weight(.bold))
+                .foregroundColor(.white)
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.6))
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// MARK: - 設定ヘッダー
+
+struct SettingsHeader: View {
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("設定")
+                    .font(.system(size: 36, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                Text("アプリの設定と情報")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.7))
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+// MARK: - 保存スレッドビュー
+
+struct SavedThreadsView: View {
+    let threads: [Thread]
+    @ObservedObject var multipeerManager: MultipeerManager
+    @Environment(\.dismiss) var dismiss
+    @State private var selectedThread: Thread?
+    
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                // 背景
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.08, green: 0.10, blue: 0.20),
+                        Color(red: 0.05, green: 0.08, blue: 0.18)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+                
+                if threads.isEmpty {
+                    VStack(spacing: 16) {
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 60))
+                            .foregroundColor(.white.opacity(0.3))
+                        Text("保存されたスレッドがありません")
+                            .font(.headline)
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 12) {
+                            ForEach(threads) { thread in
+                                SavedThreadCard(thread: thread) {
+                                    selectedThread = thread
+                                }
+                            }
+                        }
+                        .padding()
+                    }
+                }
+            }
+            .navigationTitle("保存スレッド")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("閉じる") {
+                        dismiss()
+                    }
+                    .foregroundColor(.white)
+                }
+            }
+            .navigationDestination(item: $selectedThread) { thread in
+                ThreadDetailView(multipeerManager: multipeerManager, thread: thread)
+            }
+        }
+    }
+}
+
+// MARK: - 保存スレッドカード
+
+struct SavedThreadCard: View {
+    let thread: Thread
+    let onTap: () -> Void
+    
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 16) {
+                // カテゴリアイコン
+                ZStack {
+                    Circle()
+                        .fill(thread.category.swiftUIColor.opacity(0.2))
+                        .frame(width: 50, height: 50)
+                    
+                    Text(thread.category.emoji)
+                        .font(.title2)
+                }
+                
+                // 情報
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(thread.title)
+                        .font(.headline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    
+                    HStack(spacing: 12) {
+                        Label("\(thread.messageCount)件", systemImage: "bubble.left.fill")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.7))
+                        
+                        Label(thread.lastUpdate, style: .relative)
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+                }
+                
+                Spacer()
+                
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.4))
+            }
+            .padding()
+            .background(
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color.white.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16)
+                            .stroke(thread.category.swiftUIColor.opacity(0.3), lineWidth: 1)
+                    )
+            )
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }
 

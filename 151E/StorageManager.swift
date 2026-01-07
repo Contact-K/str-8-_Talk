@@ -28,13 +28,24 @@ class StoredThread {
     
     // Threadモデルに変換
     func toThread() -> Thread {
-        Thread(
+        var thread = Thread(
             id: id,
             title: title,
             category: category,
             messages: messages.map { $0.toMessage() },
             lastUpdate: lastUpdate
         )
+        
+        // 参加者情報を取得（メッセージの送信者から）
+        let participants = Set(messages.map { $0.senderID })
+        thread.participants = Array(participants)
+        
+        // 作成日時を設定（最初のメッセージのタイムスタンプから、またはlastUpdateから）
+        if let firstMessage = messages.first {
+            thread.createdAt = firstMessage.timestamp
+        }
+        
+        return thread
     }
     
     // Threadモデルから作成

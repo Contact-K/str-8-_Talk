@@ -400,6 +400,26 @@ class MultipeerManager: NSObject, ObservableObject {
             print("❌ 近接呼び出し送信エラー: \(error)")
         }
     }
+    
+    // MARK: - 広告機能のP2P送信
+    
+    func sendAdvertisement(_ advertisement: Advertisement) {
+        guard let data = try? JSONEncoder().encode(advertisement) else {
+            print("❌ 広告エンコードエラー")
+            return
+        }
+        sendDataToAllPeers(data)
+        print("📢 広告を送信: \(advertisement.title)")
+    }
+    
+    func sendAdBoost(_ boost: AdBoost) {
+        guard let data = try? JSONEncoder().encode(boost) else {
+            print("❌ 広告ブーストエンコードエラー")
+            return
+        }
+        sendDataToAllPeers(data)
+        print("📣 広告ブーストを送信: \(boost.advertisementID)")
+    }
 }
 
 // MARK: - MCSessionDelegate
