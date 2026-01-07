@@ -6,6 +6,7 @@ import MultipeerConnectivity
 struct FriendListView: View {
     @ObservedObject var friendManager = FriendManager.shared
     @ObservedObject var multipeerManager: MultipeerManager
+    @ObservedObject var profileManager = UserProfileManager.shared
     @State private var showAddFriend = false
     @State private var showCallSheet = false
     @State private var selectedFriend: Friend?
@@ -245,6 +246,7 @@ struct NearbyFriendsSection: View {
 struct NearbyFriendCard: View {
     let friend: Friend
     let onCall: () -> Void
+    @ObservedObject var profileManager = UserProfileManager.shared
     @State private var isPulsing = false
     
     var body: some View {
@@ -267,9 +269,8 @@ struct NearbyFriendCard: View {
                     )
                     .frame(width: 64, height: 64)
                 
-                Image(systemName: "person.fill")
-                    .font(.system(size: 28))
-                    .foregroundColor(.white)
+                Text(profileManager.getIconEmoji(for: friend.deviceName))
+                    .font(.system(size: 32))
                 
                 // オンラインバッジ
                 Circle()
@@ -280,10 +281,16 @@ struct NearbyFriendCard: View {
             }
             
             // 名前
-            Text(friend.deviceName)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
+            VStack(spacing: 2) {
+                Text(profileManager.getDisplayName(for: friend.deviceName))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text(friend.deviceName)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.6))
+                    .lineLimit(1)
+            }
             
             // 信頼レベル
             HStack(spacing: 4) {
@@ -479,17 +486,20 @@ struct FriendRequestCard: View {
                 Circle()
                     .fill(Color.blue.opacity(0.3))
                     .frame(width: 50, height: 50)
-                Image(systemName: "person.fill")
-                    .foregroundColor(.blue)
+                Text(profileManager.getIconEmoji(for: request.senderDeviceName))
+                    .font(.system(size: 24))
             }
             
             // 情報
             VStack(alignment: .leading, spacing: 4) {
-                Text(request.senderDeviceName)
+                Text(profileManager.getDisplayName(for: request.senderDeviceName))
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
+                Text(request.senderDeviceName)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.5))
                 Text(request.timestamp, style: .relative)
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundColor(.white.opacity(0.5))
             }
             
@@ -601,6 +611,7 @@ struct AllFriendsSection: View {
 struct FriendRowCard: View {
     let friend: Friend
     let isNearby: Bool
+    @ObservedObject var profileManager = UserProfileManager.shared
     
     var body: some View {
         HStack(spacing: 12) {
@@ -610,8 +621,8 @@ struct FriendRowCard: View {
                     .fill(trustColor.opacity(0.3))
                     .frame(width: 50, height: 50)
                 
-                Image(systemName: "person.fill")
-                    .foregroundColor(trustColor)
+                Text(profileManager.getIconEmoji(for: friend.deviceName))
+                    .font(.system(size: 24))
                 
                 if isNearby {
                     Circle()
@@ -625,7 +636,7 @@ struct FriendRowCard: View {
             // 情報
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(friend.deviceName)
+                    Text(profileManager.getDisplayName(for: friend.deviceName))
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.white)
                     
@@ -635,6 +646,10 @@ struct FriendRowCard: View {
                             .foregroundColor(.yellow)
                     }
                 }
+                
+                Text(friend.deviceName)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.6))
                 
                 HStack(spacing: 6) {
                     Image(systemName: friend.trustLevel.icon)

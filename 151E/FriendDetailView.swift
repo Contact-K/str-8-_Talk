@@ -4,10 +4,12 @@ struct FriendDetailView: View {
     let friend: Friend
     @ObservedObject var friendManager = FriendManager.shared
     @ObservedObject var multipeerManager: MultipeerManager?
+    @ObservedObject var profileManager = UserProfileManager.shared
     @State private var showCallOptions = false
     @State private var callMessage = ""
     @State private var editedNotes = ""
     @State private var isFavorite = false
+    @State private var showMyProfileSettings = false
     @Environment(\.dismiss) var dismiss
     
     init(friend: Friend, multipeerManager: MultipeerManager? = nil) {
@@ -26,8 +28,7 @@ struct FriendDetailView: View {
                             .fill(trustColor.opacity(0.2))
                             .frame(width: 100, height: 100)
                         
-                        Image(systemName: "person.fill")
-                            .foregroundColor(trustColor)
+                        Text(profileManager.getIconEmoji(for: friend.deviceName))
                             .font(.system(size: 50))
                         
                         if friend.isNearby {
@@ -43,9 +44,13 @@ struct FriendDetailView: View {
                     }
                     .frame(maxWidth: .infinity)
                     
-                    Text(friend.deviceName)
+                    Text(profileManager.getDisplayName(for: friend.deviceName))
                         .font(.title2)
                         .fontWeight(.bold)
+                    
+                    Text(friend.deviceName)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                     
                     // ステータス
                     if friend.isNearby {
@@ -111,6 +116,10 @@ struct FriendDetailView: View {
             
             // アクションセクション
             Section("アクション") {
+                Button(action: { showMyProfileSettings = true }) {
+                    Label("自分のプロフィールを編集", systemImage: "person.circle.fill")
+                }
+                
                 Toggle(isOn: $isFavorite) {
                     Label("お気に入り", systemImage: "star.fill")
                 }
@@ -206,6 +215,9 @@ struct FriendDetailView: View {
         .onAppear {
             isFavorite = friend.isFavorite
             editedNotes = friend.notes
+        }
+        .sheet(isPresented: $showMyProfileSettings) {
+            ProfileSettingsView()
         }
     }
     

@@ -6,6 +6,7 @@ import AVKit
 // MARK: - 会話画面（井戸端会議UI）
 struct ThreadDetailView: View {
     @ObservedObject var multipeerManager: MultipeerManager
+    @ObservedObject var profileManager = UserProfileManager.shared
     let thread: Thread
     @State private var messageText = ""
     @State private var myQueue: String? = nil
@@ -18,9 +19,9 @@ struct ThreadDetailView: View {
     @State private var showParticipants = false
     @State private var showCopyAlert = false
     @State private var showVoteSheet = false
-    @State private var votes: [String: Bool] = [:]
     @State private var showReportSheet = false
     @State private var reportTarget: String? = nil
+    @State private var showProfileSettings = false
     
     // キャッシュ用
     @State private var cachedThread: Thread?
@@ -59,11 +60,14 @@ struct ThreadDetailView: View {
         // アクティブな参加者のみを表示
         return activeSet.sorted().map { name in
             let isConnected = connectedNames.contains(name) || name == me
-            ChatParticipant(
+            let profile = profileManager.getProfile(for: name)
+            return ChatParticipant(
                 name: name,
                 isMe: name == me,
                 isTyping: name == me ? myQueue != nil : typingUsersInThread.contains(name),
-                isConnected: isConnected
+                isConnected: isConnected,
+                displayName: profile?.displayName,
+                iconEmoji: profile?.iconEmoji
             )
         }
     }
@@ -171,6 +175,7 @@ struct ThreadDetailView: View {
             if isAdmin {
                 Button("スレッド削除", role: .destructive, action: { /* 実装 */ })
             }
+            Button("プロフィール設定", action: { showProfileSettings = true })
             Button("通報", action: { showReportSheet = true })
             Button("キャンセル", role: .cancel) {}
         }
@@ -182,10 +187,19 @@ struct ThreadDetailView: View {
             VoteSheet(
                 threadTitle: currentThread.title,
                 participants: participants.map { $0.name },
-                votes: $votes,
+                votes: Binding(
+                    get: { multipeerManager.votes[currentThread.id] ?? [:] },
+                    set: { multipeerManager.votes[currentThread.id] = $0 }
+                ),
                 isPresented: $showVoteSheet,
                 onVote: { name, result in
-                    // 投票結果の同期処理をここに実装
+                    // P2Pで投票を送信
+                    multipeerManager.sendVote(threadID: currentThread.id, vote: result)
+                    // ローカル状態を更新
+                    if multipeerManager.votes[currentThread.id] == nil {
+                        multipeerManager.votes[currentThread.id] = [:]
+                    }
+                    multipeerManager.votes[currentThread.id]?[name] = result
                 }
             )
         }
@@ -206,6 +220,9 @@ struct ThreadDetailView: View {
                     multipeerManager.reportUser(report)
                 }
             )
+        }
+        .sheet(isPresented: $showProfileSettings) {
+            ProfileSettingsView()
         }
     }
     
@@ -261,6 +278,8 @@ struct ChatParticipant: Identifiable, Hashable {
     let isMe: Bool
     var isTyping: Bool
     var isConnected: Bool = true
+    var displayName: String?
+    var iconEmoji: String?
     func hash(into hasher: inout Hasher) { hasher.combine(name) }
     static func == (lhs: ChatParticipant, rhs: ChatParticipant) -> Bool { lhs.name == rhs.name }
 }
@@ -404,12 +423,12 @@ struct ParticipantIcon: View {
                 }
                 
                 // 絵文字
-                Text(participant.isMe ? "👤" : "😊")
+                Text(participant.iconEmoji ?? (participant.isMe ? "👤" : "😊"))
                     .font(.system(size: 26))
             }
             
             // 名前
-            Text(participant.isMe ? "You" : String(participant.name.prefix(6)))
+            Text(participant.isMe ? (participant.displayName ?? "You") : (participant.displayName ?? String(participant.name.prefix(6))))
                 .font(.caption2.weight(.medium))
                 .foregroundColor(.white)
                 .padding(.horizontal, 6)
@@ -542,8 +561,11 @@ struct ChatMessageRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Text(isMe ? "👤" : "😊").font(.title3)
-                Text(isMe ? "You" : message.senderID).font(.subheadline.weight(.semibold))
+                let profileManager = UserProfileManager.shared
+                let iconEmoji = profileManager.getIconEmoji(for: message.senderID)
+                let displayName = profileManager.getDisplayName(for: message.senderID)
+                Text(iconEmoji).font(.title3)
+                Text(isMe ? (profileManager.myProfile?.displayName ?? "You") : displayName).font(.subheadline.weight(.semibold))
                 Text("· \(timeAgo(message.timestamp))").font(.caption).foregroundColor(.secondary)
             }
             
@@ -617,29 +639,150 @@ struct WatchPartyView: View {
     @State private var isPlaying: Bool = false
     @ObservedObject var multipeerManager: MultipeerManager
     let threadID: UUID
+    @State private var player: AVPlayer?
+    @State private var syncTimer: Timer?
+    
     var body: some View {
-        VStack {
-            if url.host?.contains("youtube.com") == true || url.host?.contains("youtu.be") == true {
-                WebView(url: url)
-                    .frame(height: 300)
-            } else {
-                VideoPlayer(player: AVPlayer(url: url))
-                    .frame(height: 300)
-            }
-            HStack {
-                Button(isPlaying ? "一時停止" : "再生") {
-                    isPlaying.toggle()
-                    // P2Pで再生状態・再生時間を同期
-                    // multipeerManager.sendWatchPartyState(threadID: threadID, time: currentTime, isPlaying: isPlaying)
+        NavigationView {
+            VStack(spacing: 16) {
+                if url.host?.contains("youtube.com") == true || url.host?.contains("youtu.be") == true {
+                    WebView(url: url)
+                        .frame(height: 300)
+                        .cornerRadius(12)
+                } else {
+                    if let player = player {
+                        VideoPlayer(player: player)
+                            .frame(height: 300)
+                            .cornerRadius(12)
+                    } else {
+                        ProgressView("読み込み中...")
+                            .frame(height: 300)
+                    }
                 }
-                Text("再生位置: \(Int(currentTime))秒")
+                
+                HStack(spacing: 16) {
+                    Button(action: togglePlayPause) {
+                        HStack {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                            Text(isPlaying ? "一時停止" : "再生")
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.blue)
+                        .clipShape(Capsule())
+                    }
+                    
+                    Text("再生位置: \(Int(currentTime))秒")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    
+                    Spacer()
+                }
+                .padding(.horizontal)
+                
+                // 参加者状態表示
+                if let state = multipeerManager.watchPartyStates[threadID] {
+                    HStack {
+                        Text("同期中: \(state.isPlaying ? "再生中" : "停止中")")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                }
+            }
+            .navigationTitle("ウォッチパーティー")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                setupPlayer()
+                startSyncTimer()
+            }
+            .onDisappear {
+                syncTimer?.invalidate()
+                player?.pause()
+            }
+            .onChange(of: multipeerManager.watchPartyStates[threadID]) { _, newState in
+                if let state = newState {
+                    syncToState(state)
+                }
             }
         }
-        // .onReceive(multipeerManager.watchPartyStatePublisher(threadID: threadID)) { state in
-        //     currentTime = state.time
-        //     isPlaying = state.isPlaying
-        //     // AVPlayer/YouTubeの再生位置を同期
-        // }
+    }
+    
+    private func setupPlayer() {
+        if url.host?.contains("youtube.com") == true || url.host?.contains("youtu.be") == true {
+            // YouTubeの場合はWebViewで処理
+            return
+        }
+        
+        player = AVPlayer(url: url)
+        
+        // 再生時間の監視
+        let interval = CMTime(seconds: 0.5, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
+        player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            currentTime = time.seconds
+            // 定期的に状態を送信（1秒ごと）
+            if Int(currentTime) % 1 == 0 {
+                multipeerManager.sendWatchPartyState(
+                    threadID: threadID,
+                    currentTime: currentTime,
+                    isPlaying: isPlaying
+                )
+            }
+        }
+    }
+    
+    private func togglePlayPause() {
+        isPlaying.toggle()
+        
+        if isPlaying {
+            player?.play()
+        } else {
+            player?.pause()
+        }
+        
+        // P2Pで再生状態を同期
+        multipeerManager.sendWatchPartyState(
+            threadID: threadID,
+            currentTime: currentTime,
+            isPlaying: isPlaying
+        )
+    }
+    
+    private func startSyncTimer() {
+        syncTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            // 定期的に状態を送信
+            multipeerManager.sendWatchPartyState(
+                threadID: threadID,
+                currentTime: currentTime,
+                isPlaying: isPlaying
+            )
+        }
+    }
+    
+    private func syncToState(_ state: WatchPartyState) {
+        // 他の参加者の状態に同期（自分の操作でない場合のみ）
+        let timeDifference = abs(state.currentTime - currentTime)
+        
+        // 1秒以上の差がある場合のみ同期
+        if timeDifference > 1.0 {
+            currentTime = state.currentTime
+            if let player = player {
+                let time = CMTime(seconds: state.currentTime, preferredTimescale: CMTimeScale(NSEC_PER_SEC))
+                player.seek(to: time)
+            }
+        }
+        
+        // 再生状態を同期
+        if isPlaying != state.isPlaying {
+            isPlaying = state.isPlaying
+            if isPlaying {
+                player?.play()
+            } else {
+                player?.pause()
+            }
+        }
     }
 }
 
@@ -863,6 +1006,70 @@ struct ReportSheet: View {
         generator.notificationOccurred(.success)
         
         isPresented = false
+    }
+}
+
+// MARK: - プロフィール設定ビュー
+
+struct ProfileSettingsView: View {
+    @ObservedObject var profileManager = UserProfileManager.shared
+    @Environment(\.dismiss) var dismiss
+    @State private var displayName: String = ""
+    @State private var selectedEmoji: String = ""
+    
+    var body: some View {
+        NavigationView {
+            Form {
+                Section("表示名") {
+                    TextField("表示名を入力", text: $displayName)
+                }
+                
+                Section("アイコン") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 16) {
+                            ForEach(profileManager.availableEmojis.prefix(50), id: \.self) { emoji in
+                                Button(action: {
+                                    selectedEmoji = emoji
+                                }) {
+                                    Text(emoji)
+                                        .font(.system(size: 40))
+                                        .frame(width: 60, height: 60)
+                                        .background(selectedEmoji == emoji ? Color.blue.opacity(0.3) : Color.clear)
+                                        .clipShape(Circle())
+                                }
+                            }
+                        }
+                        .padding()
+                    }
+                }
+                
+                Section {
+                    Button("保存") {
+                        profileManager.updateMyProfile(
+                            displayName: displayName.isEmpty ? nil : displayName,
+                            iconEmoji: selectedEmoji.isEmpty ? nil : selectedEmoji
+                        )
+                        dismiss()
+                    }
+                    .disabled(displayName.isEmpty && selectedEmoji.isEmpty)
+                }
+            }
+            .navigationTitle("プロフィール設定")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("閉じる") {
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                if let profile = profileManager.myProfile {
+                    displayName = profile.displayName
+                    selectedEmoji = profile.iconEmoji
+                }
+            }
+        }
     }
 }
 

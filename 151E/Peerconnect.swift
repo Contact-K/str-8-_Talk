@@ -17,6 +17,23 @@ struct TypingStatusNotification: Codable {
     let timestamp: Date
 }
 
+// ウォッチパーティー状態通知用
+struct WatchPartyStateNotification: Codable {
+    let threadID: UUID
+    let participantName: String
+    let currentTime: Double
+    let isPlaying: Bool
+    let timestamp: Date
+}
+
+// 投票通知用
+struct VoteNotification: Codable {
+    let threadID: UUID
+    let participantName: String
+    let vote: Bool // true: 賛成, false: 反対
+    let timestamp: Date
+}
+
 @MainActor
 class MultipeerManager: NSObject, ObservableObject {
     private let serviceType = "kairanban-p2p"
@@ -32,6 +49,12 @@ class MultipeerManager: NSObject, ObservableObject {
     
     // 待機中のユーザー（スレッドID -> ユーザー名のセット）
     @Published var typingUsers: [UUID: Set<String>] = []
+    
+    // ウォッチパーティー状態（スレッドID -> 状態）
+    @Published var watchPartyStates: [UUID: WatchPartyState] = [:]
+    
+    // 投票状態（スレッドID -> ユーザー名 -> 投票）
+    @Published var votes: [UUID: [String: Bool]] = [:]
     
     // タイピング状態のタイムスタンプ（タイムアウト用）
     private var typingTimestamps: [UUID: [String: Date]] = [:]
@@ -420,6 +443,68 @@ class MultipeerManager: NSObject, ObservableObject {
         sendDataToAllPeers(data)
         print("📣 広告ブーストを送信: \(boost.advertisementID)")
     }
+    
+    // MARK: - ウォッチパーティー機能
+    
+    func sendWatchPartyState(threadID: UUID, currentTime: Double, isPlaying: Bool) {
+        let notification = WatchPartyStateNotification(
+            threadID: threadID,
+            participantName: myPeerID.displayName,
+            currentTime: currentTime,
+            isPlaying: isPlaying,
+            timestamp: Date()
+        )
+        
+        guard let data = try? JSONEncoder().encode(notification) else {
+            print("❌ ウォッチパーティー状態エンコードエラー")
+            return
+        }
+        
+        sendDataToAllPeers(data)
+        
+        // ローカル状態を更新
+        watchPartyStates[threadID] = WatchPartyState(
+            currentTime: currentTime,
+            isPlaying: isPlaying,
+            lastUpdated: Date()
+        )
+        
+        print("🎬 ウォッチパーティー状態を送信: スレッド\(threadID), 時間\(Int(currentTime))秒, 再生中: \(isPlaying)")
+    }
+    
+    // MARK: - 投票機能
+    
+    func sendVote(threadID: UUID, vote: Bool) {
+        let notification = VoteNotification(
+            threadID: threadID,
+            participantName: myPeerID.displayName,
+            vote: vote,
+            timestamp: Date()
+        )
+        
+        guard let data = try? JSONEncoder().encode(notification) else {
+            print("❌ 投票エンコードエラー")
+            return
+        }
+        
+        sendDataToAllPeers(data)
+        
+        // ローカル状態を更新
+        if votes[threadID] == nil {
+            votes[threadID] = [:]
+        }
+        votes[threadID]?[myPeerID.displayName] = vote
+        
+        print("🗳️ 投票を送信: スレッド\(threadID), \(vote ? "賛成" : "反対")")
+    }
+}
+
+// MARK: - ウォッチパーティー状態モデル
+
+struct WatchPartyState {
+    var currentTime: Double
+    var isPlaying: Bool
+    var lastUpdated: Date
 }
 
 // MARK: - MCSessionDelegate
@@ -583,6 +668,27 @@ extension MultipeerManager: MCSessionDelegate {
             // メッセージ昇格を試行
             if let escalation = try? JSONDecoder().decode(MessageEscalation.self, from: data) {
                 handleMessageEscalation(escalation)
+                return
+            }
+            
+            // ウォッチパーティー状態を試行
+            if let watchPartyState = try? JSONDecoder().decode(WatchPartyStateNotification.self, from: data) {
+                self.watchPartyStates[watchPartyState.threadID] = WatchPartyState(
+                    currentTime: watchPartyState.currentTime,
+                    isPlaying: watchPartyState.isPlaying,
+                    lastUpdated: watchPartyState.timestamp
+                )
+                print("🎬 ウォッチパーティー状態受信: \(watchPartyState.participantName) - 時間\(Int(watchPartyState.currentTime))秒, 再生中: \(watchPartyState.isPlaying)")
+                return
+            }
+            
+            // 投票を試行
+            if let vote = try? JSONDecoder().decode(VoteNotification.self, from: data) {
+                if self.votes[vote.threadID] == nil {
+                    self.votes[vote.threadID] = [:]
+                }
+                self.votes[vote.threadID]?[vote.participantName] = vote.vote
+                print("🗳️ 投票受信: \(vote.participantName) - \(vote.vote ? "賛成" : "反対")")
                 return
             }
         }
