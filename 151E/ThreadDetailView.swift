@@ -31,9 +31,9 @@ struct ThreadDetailView: View {
         if let cached = cachedThread, cached.id == thread.id, cached.lastUpdate == multipeerManager.threads.first(where: { $0.id == thread.id })?.lastUpdate {
             return cached
         }
-        let thread = multipeerManager.threads.first(where: { $0.id == thread.id }) ?? thread
-        cachedThread = thread
-        return thread
+        let foundThread = multipeerManager.threads.first(where: { $0.id == thread.id }) ?? thread
+        cachedThread = foundThread
+        return foundThread
     }
     
     private var typingUsersInThread: Set<String> { multipeerManager.typingUsers[thread.id] ?? [] }
