@@ -1,5 +1,6 @@
 import SwiftUI
 import MultipeerConnectivity
+import Combine
 
 // MARK: - フレンドリストビュー（近接呼び出し対応）
 
@@ -918,6 +919,7 @@ struct HighFiveDetectionView: View {
 
 import CoreMotion
 
+@MainActor
 class MotionManager: ObservableObject {
     private let motionManager = CMMotionManager()
     @Published var isShaking = false

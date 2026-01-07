@@ -3,7 +3,7 @@ import SwiftUI
 struct FriendDetailView: View {
     let friend: Friend
     @ObservedObject var friendManager = FriendManager.shared
-    @ObservedObject var multipeerManager: MultipeerManager?
+    var multipeerManager: MultipeerManager?
     @ObservedObject var profileManager = UserProfileManager.shared
     @State private var showCallOptions = false
     @State private var callMessage = ""
