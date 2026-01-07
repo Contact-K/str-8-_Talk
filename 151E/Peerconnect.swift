@@ -1,6 +1,7 @@
 import MultipeerConnectivity
 import Combine
 import CryptoKit
+import UIKit
 
 // スレッド参加通知用
 struct ThreadJoinNotification: Codable {
