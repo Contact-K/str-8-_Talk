@@ -63,6 +63,7 @@ struct FriendListView: View {
                             let others = displayedFriends.filter { !$0.isFavorite && !$0.isNearby }
                             AllFriendsSection(
                                 friends: others,
+                                multipeerManager: multipeerManager,
                                 onDelete: { friend in
                                     friendManager.removeFriend(friend.id)
                                 }
@@ -114,8 +115,9 @@ struct FriendListView: View {
         var result = friendManager.filterFriends(by: selectedStatus)
         
         if !searchText.isEmpty {
-            result = friendManager.searchFriends(query: searchText)
-                .filter { result.contains($0) }
+            let searched = friendManager.searchFriends(query: searchText)
+            let searchedIDs = Set(searched.map { $0.id })
+            result = result.filter { searchedIDs.contains($0.id) }
         }
         
         return result
@@ -479,6 +481,7 @@ struct FriendRequestsSection: View {
 struct FriendRequestCard: View {
     let request: FriendRequest
     @ObservedObject var friendManager = FriendManager.shared
+    @ObservedObject var profileManager = UserProfileManager.shared
     
     var body: some View {
         HStack(spacing: 12) {
@@ -565,6 +568,7 @@ struct FavoriteSection: View {
 
 struct AllFriendsSection: View {
     let friends: [Friend]
+    let multipeerManager: MultipeerManager
     let onDelete: (Friend) -> Void
     
     var body: some View {
