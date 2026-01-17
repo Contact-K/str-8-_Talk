@@ -1,5 +1,7 @@
 import SwiftUI
 
+import SwiftUI
+
 struct ThreadListView: View {
     @ObservedObject var multipeerManager: MultipeerManager
     @Binding var filterCategory: ThreadCategory?
@@ -37,7 +39,7 @@ struct ThreadListView: View {
             VStack {
                 AquariumHeaderView(
                     threadCount: filteredThreads.count,
-                    connectedPeers: multipeerManager.connectedPeers.count,
+                    onlineFriends: FriendManager.shared.nearbyFriends,
                     filterCategory: $filterCategory,
                     isFilterMode: $isFilterMode,
                     showCreateThread: $showCreateThread
@@ -61,9 +63,14 @@ struct ThreadListView: View {
                 .transition(.opacity)
             }
         }
+        // 修正箇所: isReadOnly引数を明示的に追加
         .navigationDestination(isPresented: $navigateToThread) {
             if let thread = selectedThread {
-                ThreadDetailView(multipeerManager: multipeerManager, thread: thread)
+                ThreadDetailView(
+                    multipeerManager: multipeerManager,
+                    thread: thread,
+                    isReadOnly: false
+                )
             }
         }
     }
@@ -340,7 +347,7 @@ struct BubblesView: View {
 
 struct AquariumHeaderView: View {
     let threadCount: Int
-    let connectedPeers: Int
+    let onlineFriends: Int
     @Binding var filterCategory: ThreadCategory?
     @Binding var isFilterMode: Bool
     @Binding var showCreateThread: Bool
@@ -368,12 +375,12 @@ struct AquariumHeaderView: View {
                         .background(Color.cyan.opacity(0.2))
                         .clipShape(Capsule())
                         
-                        // 接続人数
+                        // オンラインフレンド数
                         HStack(spacing: 6) {
                             Image(systemName: "person.2.fill")
                                 .font(.caption)
                                 .foregroundColor(.green)
-                            Text("\(connectedPeers)人")
+                            Text("\(onlineFriends)人")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(.white)
                         }
