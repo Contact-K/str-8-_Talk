@@ -1,8 +1,8 @@
 import Foundation
 import SwiftData
-
 import Combine
 import UIKit
+
 // MARK: - SwiftData Models
 
 @Model
@@ -11,52 +11,62 @@ class StoredThread {
     var title: String
     var categoryRawValue: String
     var lastUpdate: Date
-    
+    var createdAt: Date
+    var participants: [String]
+
     @Relationship(deleteRule: .cascade, inverse: \StoredMessage.thread)
     var messages: [StoredMessage] = []
-    
-    init(id: UUID, title: String, category: ThreadCategory, lastUpdate: Date = Date()) {
+
+    init(id: UUID, title: String, category: ThreadCategory, lastUpdate: Date = Date(), createdAt: Date = Date(), participants: [String] = []) {
         self.id = id
         self.title = title
         self.categoryRawValue = category.rawValue
         self.lastUpdate = lastUpdate
+        self.createdAt = createdAt
+        self.participants = participants
     }
     
     var category: ThreadCategory {
         ThreadCategory(rawValue: categoryRawValue) ?? .hotNow
     }
     
-    // Threadモデルに変換
+    // StoredThread -> App Model Thread
     func toThread() -> Thread {
-        var thread = Thread(
+        let mappedMessages = messages.map { $0.toMessage() }.sorted { $0.timestamp < $1.timestamp }
+        // 保存された参加者リストを使用、空の場合はメッセージから復元
+        let participantList = participants.isEmpty
+            ? Array(Set(mappedMessages.map { $0.senderID }))
+            : participants
+
+        return Thread(
             id: id,
             title: title,
             category: category,
-            messages: messages.map { $0.toMessage() },
-            lastUpdate: lastUpdate
+            messages: mappedMessages,
+            createdAt: createdAt,
+            lastUpdate: lastUpdate,
+            participants: participantList
         )
-        
-        // 参加者情報を取得（メッセージの送信者から）
-        let participants = Set(messages.map { $0.senderID })
-        thread.participants = Array(participants)
-        
-        // 作成日時を設定（最初のメッセージのタイムスタンプから、またはlastUpdateから）
-        if let firstMessage = messages.first {
-            thread.createdAt = firstMessage.timestamp
-        }
-        
-        return thread
     }
-    
-    // Threadモデルから作成
+
+    // App Model Thread -> StoredThread
     static func from(_ thread: Thread) -> StoredThread {
-        let stored = StoredThread(
+        return StoredThread(
             id: thread.id,
             title: thread.title,
             category: thread.category,
-            lastUpdate: thread.lastUpdate
+            lastUpdate: thread.lastUpdate,
+            createdAt: thread.createdAt,
+            participants: thread.participants
         )
-        return stored
+    }
+
+    // 既存のStoredThreadを更新
+    func update(from thread: Thread) {
+        self.title = thread.title
+        self.categoryRawValue = thread.category.rawValue
+        self.lastUpdate = thread.lastUpdate
+        self.participants = thread.participants
     }
 }
 
@@ -67,25 +77,41 @@ class StoredMessage {
     var timestamp: Date
     var senderID: String
     var threadID: UUID
-    var signature: Data?
-    var publicKey: Data?
-    var isVerified: Bool
+    var signature: String?
+    var publicKey: String?
     var priorityRawValue: String
     var expiresAt: Date?
-    
+
+    // MARK: - Media Fields
+    var mediaTypeRawValue: String?
+    var mediaID: UUID?
+    var thumbnailData: Data?
+    var localMediaPath: String?
+    var originalMediaSize: Int?
+    var mediaDuration: Double?
+    var mediaWidth: Int?
+    var mediaHeight: Int?
+
     var thread: StoredThread?
-    
+
     init(
         id: UUID,
         content: String,
         timestamp: Date,
         senderID: String,
         threadID: UUID,
-        signature: Data?,
-        publicKey: Data?,
-        isVerified: Bool,
-        priority: MessagePriority,
-        expiresAt: Date?
+        signature: String?,
+        publicKey: String?,
+        priority: MessagePriority = .normal,
+        expiresAt: Date? = nil,
+        mediaType: MediaType? = nil,
+        mediaID: UUID? = nil,
+        thumbnailData: Data? = nil,
+        localMediaPath: String? = nil,
+        originalMediaSize: Int? = nil,
+        mediaDuration: Double? = nil,
+        mediaWidth: Int? = nil,
+        mediaHeight: Int? = nil
     ) {
         self.id = id
         self.content = content
@@ -94,18 +120,29 @@ class StoredMessage {
         self.threadID = threadID
         self.signature = signature
         self.publicKey = publicKey
-        self.isVerified = isVerified
         self.priorityRawValue = priority.rawValue
         self.expiresAt = expiresAt
+        self.mediaTypeRawValue = mediaType?.rawValue
+        self.mediaID = mediaID
+        self.thumbnailData = thumbnailData
+        self.localMediaPath = localMediaPath
+        self.originalMediaSize = originalMediaSize
+        self.mediaDuration = mediaDuration
+        self.mediaWidth = mediaWidth
+        self.mediaHeight = mediaHeight
     }
-    
+
     var priority: MessagePriority {
         MessagePriority(rawValue: priorityRawValue) ?? .normal
     }
-    
-    // Messageモデルに変換
+
+    var mediaType: MediaType? {
+        guard let rawValue = mediaTypeRawValue else { return nil }
+        return MediaType(rawValue: rawValue)
+    }
+
     func toMessage() -> Message {
-        Message(
+        return Message(
             id: id,
             content: content,
             timestamp: timestamp,
@@ -113,314 +150,318 @@ class StoredMessage {
             threadID: threadID,
             signature: signature,
             publicKey: publicKey,
-            isVerified: isVerified,
+            isVerified: true,
             priority: priority,
-            expiresAt: expiresAt
-        )
-    }
-    
-    // Messageモデルから作成
-    static func from(_ message: Message) -> StoredMessage {
-        StoredMessage(
-            id: message.id,
-            content: message.content,
-            timestamp: message.timestamp,
-            senderID: message.senderID,
-            threadID: message.threadID,
-            signature: message.signature,
-            publicKey: message.publicKey,
-            isVerified: message.isVerified,
-            priority: message.priority,
-            expiresAt: message.expiresAt
+            expiresAt: expiresAt,
+            mediaType: mediaType,
+            mediaID: mediaID,
+            thumbnailData: thumbnailData,
+            originalMediaSize: originalMediaSize,
+            mediaDuration: mediaDuration,
+            mediaWidth: mediaWidth,
+            mediaHeight: mediaHeight
         )
     }
 }
 
-// MARK: - Storage Manager
-
-@MainActor
 class StorageManager: ObservableObject {
     static let shared = StorageManager()
-    
-    private var modelContainer: ModelContainer?
     private var modelContext: ModelContext?
-    
-    private init() {
+    private var modelContainer: ModelContainer?
+    private var isInitialized = false
+    private var hasAttemptedRecovery = false
+
+    init() {
         setupContainer()
     }
-    
+
     private func setupContainer() {
-        let schema = Schema([
-            StoredThread.self,
-            StoredMessage.self
-        ])
-        
-        let modelConfiguration = ModelConfiguration(
-            schema: schema,
-            isStoredInMemoryOnly: false,
-            allowsSave: true
-        )
-        
         do {
-            modelContainer = try ModelContainer(
-                for: schema,
-                configurations: [modelConfiguration]
-            )
-            modelContext = ModelContext(modelContainer!)
-            print("✅ SwiftDataストレージを初期化しました")
-        } catch {
-            print("❌ SwiftDataの初期化エラー: \(error)")
-        }
-    }
-    
-    // MARK: - Thread Operations
-    
-    /// スレッドを保存
-    func saveThread(_ thread: Thread) {
-        guard let context = modelContext else { return }
-        
-        do {
-            // 既存のスレッドを検索
-            let descriptor = FetchDescriptor<StoredThread>(
-                predicate: #Predicate { $0.id == thread.id }
-            )
-            let existingThreads = try context.fetch(descriptor)
-            
-            if let existingThread = existingThreads.first {
-                // 更新
-                existingThread.title = thread.title
-                existingThread.categoryRawValue = thread.category.rawValue
-                existingThread.lastUpdate = thread.lastUpdate
-            } else {
-                // 新規作成
-                let storedThread = StoredThread.from(thread)
-                context.insert(storedThread)
+            let schema = Schema([StoredThread.self, StoredMessage.self])
+            let configuration = ModelConfiguration("ThreadStore", schema: schema, isStoredInMemoryOnly: false)
+            modelContainer = try ModelContainer(for: schema, configurations: [configuration])
+            if let container = modelContainer {
+                modelContext = ModelContext(container)
+                isInitialized = true
+                print("✅ StorageManager: ModelContext初期化成功")
             }
-            
-            try context.save()
-            print("✅ スレッドを保存: \(thread.title)")
         } catch {
-            print("❌ スレッド保存エラー: \(error)")
+            print("❌ StorageManager: ModelContainer作成失敗: \(error)")
+            // スキーマ不整合の可能性があるため、データベースを削除して再作成
+            if !hasAttemptedRecovery {
+                hasAttemptedRecovery = true
+                deleteCorruptedDatabase()
+                setupContainer()
+            }
         }
     }
+
+    private func deleteCorruptedDatabase() {
+        let fileManager = FileManager.default
+        guard let appSupportURL = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            print("⚠️ Application Support ディレクトリが見つかりません")
+            return
+        }
+
+        // SwiftData/CoreDataのデフォルトストアファイルを削除
+        let storeFiles = ["default.store", "default.store-shm", "default.store-wal"]
+        for fileName in storeFiles {
+            let fileURL = appSupportURL.appendingPathComponent(fileName)
+            if fileManager.fileExists(atPath: fileURL.path) {
+                do {
+                    try fileManager.removeItem(at: fileURL)
+                    print("🗑️ 破損したデータベースファイルを削除: \(fileName)")
+                } catch {
+                    print("❌ ファイル削除失敗: \(fileName) - \(error)")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func setContext(_ context: ModelContext) {
+        // 外部から設定された場合は上書き
+        self.modelContext = context
+    }
     
-    /// すべてのスレッドを取得
-    func fetchAllThreads() -> [Thread] {
-        guard let context = modelContext else { return [] }
-        
+    // MARK: - Save Operations
+
+    @MainActor
+    func saveThread(_ thread: Thread) {
+        guard let context = modelContext else {
+            print("⚠️ [Storage] saveThread失敗: modelContextがnil")
+            return
+        }
+
+        // Upsertロジック: 既存のスレッドを検索
+        let threadID = thread.id
+        let descriptor = FetchDescriptor<StoredThread>(predicate: #Predicate { $0.id == threadID })
+
         do {
-            let descriptor = FetchDescriptor<StoredThread>(
-                sortBy: [SortDescriptor(\.lastUpdate, order: .reverse)]
-            )
-            let storedThreads = try context.fetch(descriptor)
-            return storedThreads.map { $0.toThread() }
+            let existingThreads = try context.fetch(descriptor)
+
+            let storedThread: StoredThread
+            if let existing = existingThreads.first {
+                // 既存スレッドを更新
+                existing.update(from: thread)
+                storedThread = existing
+                print("🔄 [Storage] スレッド更新: \(thread.title)")
+            } else {
+                // 新規スレッドを作成
+                storedThread = StoredThread.from(thread)
+                context.insert(storedThread)
+                print("➕ [Storage] 新規スレッド保存: \(thread.title)")
+            }
+
+            // メッセージの保存（重複チェック付き）
+            let existingMessageIDs = Set(storedThread.messages.map { $0.id })
+            var newMessageCount = 0
+
+            for msg in thread.messages {
+                // 既存メッセージはスキップ
+                if existingMessageIDs.contains(msg.id) { continue }
+
+                let storedMsg = StoredMessage(
+                    id: msg.id,
+                    content: msg.content,
+                    timestamp: msg.timestamp,
+                    senderID: msg.senderID,
+                    threadID: msg.threadID,
+                    signature: msg.signature,
+                    publicKey: msg.publicKey,
+                    priority: msg.priority,
+                    expiresAt: msg.expiresAt,
+                    mediaType: msg.mediaType,
+                    mediaID: msg.mediaID,
+                    thumbnailData: msg.thumbnailData,
+                    originalMediaSize: msg.originalMediaSize,
+                    mediaDuration: msg.mediaDuration,
+                    mediaWidth: msg.mediaWidth,
+                    mediaHeight: msg.mediaHeight
+                )
+                storedMsg.thread = storedThread
+                context.insert(storedMsg)
+                newMessageCount += 1
+            }
+
+            try context.save()
+            print("✅ [Storage] 保存完了: \(thread.title) (新規メッセージ: \(newMessageCount)件)")
         } catch {
-            print("❌ スレッド取得エラー: \(error)")
-            return []
+            print("❌ [Storage] 保存失敗: \(error)")
+            // テーブルが存在しないエラーの場合、データベースを再作成
+            if error.localizedDescription.contains("no such table") || error.localizedDescription.contains("ZSTOREDTHREAD") {
+                print("🔧 [Storage] スキーマ破損を検出、データベースを再作成します")
+                recoverFromCorruption()
+            }
         }
     }
-    
-    /// スレッドを削除
+
+    private func recoverFromCorruption() {
+        guard !hasAttemptedRecovery else { return }
+        hasAttemptedRecovery = true
+        deleteCorruptedDatabase()
+        // コンテナを再作成
+        do {
+            let schema = Schema([StoredThread.self, StoredMessage.self])
+            let configuration = ModelConfiguration("ThreadStore", schema: schema, isStoredInMemoryOnly: false)
+            modelContainer = try ModelContainer(for: schema, configurations: [configuration])
+            if let container = modelContainer {
+                modelContext = ModelContext(container)
+                isInitialized = true
+                print("✅ [Storage] データベース再作成成功")
+            }
+        } catch {
+            print("❌ [Storage] データベース再作成失敗: \(error)")
+        }
+    }
+
+    @MainActor
     func deleteThread(_ threadID: UUID) {
         guard let context = modelContext else { return }
-        
+
+        let descriptor = FetchDescriptor<StoredThread>(predicate: #Predicate { $0.id == threadID })
+
         do {
-            let descriptor = FetchDescriptor<StoredThread>(
-                predicate: #Predicate { $0.id == threadID }
-            )
             let threads = try context.fetch(descriptor)
-            
-            if let thread = threads.first {
-                context.delete(thread)
-                try context.save()
-                print("🗑️ スレッドを削除: \(thread.title)")
-            }
-        } catch {
-            print("❌ スレッド削除エラー: \(error)")
-        }
-    }
-    
-    // MARK: - Message Operations
-    
-    /// メッセージを保存
-    func saveMessage(_ message: Message, to threadID: UUID) {
-        guard let context = modelContext else { return }
-        
-        do {
-            // スレッドを取得
-            let threadDescriptor = FetchDescriptor<StoredThread>(
-                predicate: #Predicate { $0.id == threadID }
-            )
-            let threads = try context.fetch(threadDescriptor)
-            
-            guard let thread = threads.first else {
-                print("⚠️ スレッドが見つかりません: \(threadID)")
-                return
-            }
-            
-            // 既存のメッセージを検索
-            let messageDescriptor = FetchDescriptor<StoredMessage>(
-                predicate: #Predicate { $0.id == message.id }
-            )
-            let existingMessages = try context.fetch(messageDescriptor)
-            
-            if existingMessages.isEmpty {
-                // 新規作成
-                let storedMessage = StoredMessage.from(message)
-                storedMessage.thread = thread
-                context.insert(storedMessage)
-                
-                try context.save()
-                print("✅ メッセージを保存: \(message.content)")
-            } else {
-                print("ℹ️ メッセージは既に保存済み")
-            }
-        } catch {
-            print("❌ メッセージ保存エラー: \(error)")
-        }
-    }
-    
-    /// スレッドのメッセージを取得
-    func fetchMessages(for threadID: UUID) -> [Message] {
-        guard let context = modelContext else { return [] }
-        
-        do {
-            let descriptor = FetchDescriptor<StoredMessage>(
-                predicate: #Predicate { $0.threadID == threadID },
-                sortBy: [SortDescriptor(\.timestamp, order: .forward)]
-            )
-            let storedMessages = try context.fetch(descriptor)
-            
-            // 期限切れメッセージを除外
-            let now = Date()
-            return storedMessages
-                .filter { message in
-                    guard let expiresAt = message.expiresAt else { return true }
-                    return now <= expiresAt
-                }
-                .map { $0.toMessage() }
-        } catch {
-            print("❌ メッセージ取得エラー: \(error)")
-            return []
-        }
-    }
-    
-    /// 期限切れメッセージを削除
-    func cleanupExpiredMessages() {
-        guard let context = modelContext else { return }
-        
-        do {
-            let descriptor = FetchDescriptor<StoredMessage>()
-            let allMessages = try context.fetch(descriptor)
-            
-            let now = Date()
-            var deletedCount = 0
-            
-            for message in allMessages {
-                if let expiresAt = message.expiresAt, now > expiresAt {
-                    context.delete(message)
-                    deletedCount += 1
-                }
-            }
-            
-            if deletedCount > 0 {
-                try context.save()
-                print("🧹 期限切れメッセージを削除: \(deletedCount)件")
-            }
-        } catch {
-            print("❌ メッセージクリーンアップエラー: \(error)")
-        }
-    }
-    
-    /// メッセージを更新（昇格時など）
-    func updateMessage(_ message: Message) {
-        guard let context = modelContext else { return }
-        
-        do {
-            let descriptor = FetchDescriptor<StoredMessage>(
-                predicate: #Predicate { $0.id == message.id }
-            )
-            let messages = try context.fetch(descriptor)
-            
-            if let storedMessage = messages.first {
-                storedMessage.priorityRawValue = message.priority.rawValue
-                storedMessage.expiresAt = message.expiresAt
-                storedMessage.isVerified = message.isVerified
-                
-                try context.save()
-                print("✅ メッセージを更新: \(message.content)")
-            }
-        } catch {
-            print("❌ メッセージ更新エラー: \(error)")
-        }
-    }
-    
-    // MARK: - Statistics
-    
-    /// ストレージ統計を取得（最適化版）
-    func getStatistics() -> StorageStatistics {
-        guard let context = modelContext else {
-            return StorageStatistics(totalThreads: 0, totalMessages: 0, verifiedMessages: 0, emergencyMessages: 0)
-        }
-        
-        do {
-            // 全件取得を避け、カウントのみ取得
-            let threadDescriptor = FetchDescriptor<StoredThread>()
-            let messageDescriptor = FetchDescriptor<StoredMessage>()
-            
-            let threads = try context.fetch(threadDescriptor)
-            let allMessages = try context.fetch(messageDescriptor)
-            
-            // フィルタリングを1回のループで実行（2回のfilterを1回に統合）
-            var verifiedCount = 0
-            var emergencyCount = 0
-            for message in allMessages {
-                if message.isVerified {
-                    verifiedCount += 1
-                }
-                if message.priority == .emergency {
-                    emergencyCount += 1
-                }
-            }
-            
-            return StorageStatistics(
-                totalThreads: threads.count,
-                totalMessages: allMessages.count,
-                verifiedMessages: verifiedCount,
-                emergencyMessages: emergencyCount
-            )
-        } catch {
-            print("❌ 統計取得エラー: \(error)")
-            return StorageStatistics(totalThreads: 0, totalMessages: 0, verifiedMessages: 0, emergencyMessages: 0)
-        }
-    }
-    
-    /// すべてのデータを削除
-    func clearAllData() {
-        guard let context = modelContext else { return }
-        
-        do {
-            // すべてのスレッドを削除（カスケードでメッセージも削除される）
-            let descriptor = FetchDescriptor<StoredThread>()
-            let threads = try context.fetch(descriptor)
-            
             for thread in threads {
                 context.delete(thread)
             }
-            
             try context.save()
-            print("🗑️ すべてのデータを削除しました")
         } catch {
-            print("❌ データ削除エラー: \(error)")
+            print("Failed to delete thread: \(error)")
         }
     }
-}
+    
+    @MainActor
+    func fetchThreads() -> [Thread] {
+        guard let context = modelContext else {
+            print("⚠️ [Storage] fetchThreads失敗: modelContextがnil")
+            return []
+        }
+        do {
+            let descriptor = FetchDescriptor<StoredThread>(sortBy: [SortDescriptor(\.lastUpdate, order: .reverse)])
+            let storedThreads = try context.fetch(descriptor)
+            let threads = storedThreads.map { $0.toThread() }
+            print("📂 [Storage] スレッド読み込み: \(threads.count)件")
+            return threads
+        } catch {
+            print("❌ [Storage] スレッド読み込み失敗: \(error)")
+            return []
+        }
+    }
+    
+    // エイリアスを追加
+    @MainActor
+    func fetchAllThreads() -> [Thread] {
+        return fetchThreads()
+    }
 
-// MARK: - Storage Statistics
+    // MARK: - Media File Operations
 
-struct StorageStatistics {
-    let totalThreads: Int
-    let totalMessages: Int
-    let verifiedMessages: Int
-    let emergencyMessages: Int
+    private var mediaDirectory: URL {
+        let paths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+        let mediaDir = paths[0].appendingPathComponent("MediaFiles")
+
+        if !FileManager.default.fileExists(atPath: mediaDir.path) {
+            try? FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+        }
+
+        return mediaDir
+    }
+
+    /// Save media file to documents directory
+    func saveMediaFile(_ data: Data, mediaID: UUID, fileExtension: String = "dat") -> URL? {
+        let fileName = "\(mediaID.uuidString).\(fileExtension)"
+        let fileURL = mediaDirectory.appendingPathComponent(fileName)
+
+        do {
+            try data.write(to: fileURL)
+            print("Saved media file: \(fileName)")
+            return fileURL
+        } catch {
+            print("Failed to save media file: \(error)")
+            return nil
+        }
+    }
+
+    /// Load media file from documents directory
+    func loadMediaFile(_ mediaID: UUID) -> Data? {
+        // Try common extensions
+        let extensions = ["dat", "jpg", "jpeg", "png", "mp4", "mov"]
+
+        for ext in extensions {
+            let fileName = "\(mediaID.uuidString).\(ext)"
+            let fileURL = mediaDirectory.appendingPathComponent(fileName)
+
+            if FileManager.default.fileExists(atPath: fileURL.path),
+               let data = try? Data(contentsOf: fileURL) {
+                return data
+            }
+        }
+
+        return nil
+    }
+
+    /// Get media file URL
+    func getMediaFileURL(_ mediaID: UUID) -> URL? {
+        let extensions = ["dat", "jpg", "jpeg", "png", "mp4", "mov"]
+
+        for ext in extensions {
+            let fileName = "\(mediaID.uuidString).\(ext)"
+            let fileURL = mediaDirectory.appendingPathComponent(fileName)
+
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                return fileURL
+            }
+        }
+
+        return nil
+    }
+
+    /// Delete media file
+    func deleteMediaFile(_ mediaID: UUID) {
+        if let url = getMediaFileURL(mediaID) {
+            try? FileManager.default.removeItem(at: url)
+            print("Deleted media file: \(mediaID)")
+        }
+    }
+
+    /// Check if media file exists
+    func mediaFileExists(_ mediaID: UUID) -> Bool {
+        return getMediaFileURL(mediaID) != nil
+    }
+
+    /// Get total media storage size
+    func getMediaStorageSize() -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: mediaDirectory,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+
+        var totalSize: Int64 = 0
+
+        for case let fileURL as URL in enumerator {
+            if let fileSize = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                totalSize += Int64(fileSize)
+            }
+        }
+
+        return totalSize
+    }
+
+    /// Get formatted media storage size
+    var formattedMediaStorageSize: String {
+        let size = getMediaStorageSize()
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: size)
+    }
+
+    /// Clear all media files
+    func clearMediaStorage() {
+        try? FileManager.default.removeItem(at: mediaDirectory)
+        try? FileManager.default.createDirectory(at: mediaDirectory, withIntermediateDirectories: true)
+        print("Cleared all media files")
+    }
 }

@@ -8,12 +8,12 @@ struct FriendListView: View {
     @ObservedObject var friendManager = FriendManager.shared
     @ObservedObject var multipeerManager: MultipeerManager
     @ObservedObject var profileManager = UserProfileManager.shared
+    @Binding var selectedStatus: FriendStatus
+    @Binding var isFilterMode: Bool
     @State private var showAddFriend = false
     @State private var showCallSheet = false
     @State private var selectedFriend: Friend?
     @State private var searchText = ""
-    @State private var selectedStatus: FriendStatus = .all
-    @State private var showFilter = false
     
     var body: some View {
         NavigationStack {
@@ -24,14 +24,10 @@ struct FriendListView: View {
                 
                 VStack(spacing: 0) {
                     // 検索バー
-                    SearchBar(text: $searchText, showFilter: $showFilter)
+                    SearchBar(text: $searchText, showFilter: $isFilterMode)
                     
                     ScrollView {
                         VStack(spacing: 20) {
-                            // フィルター表示
-                            if showFilter {
-                                FilterChips(selectedStatus: $selectedStatus)
-                            }
                             
                             // 検索結果またはフィルター結果
                             let displayedFriends = getDisplayedFriends()
@@ -50,7 +46,7 @@ struct FriendListView: View {
                             
                             // フレンドリクエスト
                             if !friendManager.pendingRequests.isEmpty {
-                                FriendRequestsSection(requests: friendManager.pendingRequests)
+                                FriendRequestsSection(requests: friendManager.pendingRequests, multipeerManager: multipeerManager)
                             }
                             
                             // お気に入りフレンド
@@ -346,10 +342,23 @@ struct NearbyCallSheet: View {
     let friend: Friend
     @ObservedObject var multipeerManager: MultipeerManager
     @ObservedObject var friendManager = FriendManager.shared
+    @ObservedObject var profileManager = UserProfileManager.shared
+    @StateObject private var chatManager = DirectChatManager.shared
     @Environment(\.dismiss) var dismiss
     @State private var isCalling = false
     @State private var callSent = false
-    
+    @State private var waitingForResponse = false
+    @State private var showChat = false
+    @State private var targetChat: DirectChat?
+
+    private var displayName: String {
+        profileManager.getDisplayName(for: friend.deviceName)
+    }
+
+    private var iconEmoji: String {
+        profileManager.getIconEmoji(for: friend.deviceName)
+    }
+
     var body: some View {
         VStack(spacing: 24) {
             // ヘッダー
@@ -358,23 +367,30 @@ struct NearbyCallSheet: View {
                     Circle()
                         .fill(Color.blue.opacity(0.2))
                         .frame(width: 100, height: 100)
-                    
-                    Image(systemName: "hand.wave.fill")
-                        .font(.system(size: 40))
-                        .foregroundColor(.blue)
-                        .rotationEffect(.degrees(isCalling ? 20 : -20))
+
+                    if waitingForResponse {
+                        // 待機中アニメーション
+                        Circle()
+                            .stroke(Color.blue, lineWidth: 3)
+                            .frame(width: 110, height: 110)
+                            .opacity(0.5)
+                    }
+
+                    Text(iconEmoji)
+                        .font(.system(size: 50))
+                        .rotationEffect(.degrees(isCalling ? 10 : -10))
                         .animation(.easeInOut(duration: 0.3).repeatForever(autoreverses: true), value: isCalling)
                 }
-                
-                Text(friend.deviceName)
+
+                Text(displayName)
                     .font(.title2.bold())
                     .foregroundColor(.white)
-                
-                Text("を呼び出す")
+
+                Text(waitingForResponse ? "応答を待っています..." : "を呼び出す")
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.7))
             }
-            
+
             // 説明
             VStack(spacing: 8) {
                 Text("静音リクエストを送信")
@@ -385,9 +401,18 @@ struct NearbyCallSheet: View {
                     .foregroundColor(.white.opacity(0.5))
                     .multilineTextAlignment(.center)
             }
-            
+
             // 呼び出しボタン
-            if callSent {
+            if waitingForResponse {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: .blue))
+                    Text("応答待ち...")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                .padding()
+            } else if callSent {
                 HStack {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundColor(.green)
@@ -396,7 +421,7 @@ struct NearbyCallSheet: View {
                 }
                 .padding()
             } else {
-                Button(action: sendCall) {
+                Button(action: {}) {
                     HStack {
                         Image(systemName: "hand.wave.fill")
                         Text("長押しで呼び出す")
@@ -413,21 +438,39 @@ struct NearbyCallSheet: View {
                         .onEnded { _ in sendCall() }
                 )
             }
-            
+
             Spacer()
         }
         .padding(24)
         .background(Color(red: 0.1, green: 0.1, blue: 0.15).ignoresSafeArea())
+        .onReceive(friendManager.$acceptedCallResponse) { response in
+            if let response = response, response.responderDeviceName == friend.deviceName {
+                // 応答を受信 - チャットを開始
+                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                let chat = chatManager.getOrCreateChat(with: friend.deviceName)
+                targetChat = chat
+                showChat = true
+                friendManager.acceptedCallResponse = nil
+            }
+        }
+        .fullScreenCover(isPresented: $showChat) {
+            if let chat = targetChat {
+                NavigationStack {
+                    DirectChatView(chat: chat, multipeerManager: multipeerManager)
+                }
+            }
+        }
     }
-    
+
     private func sendCall() {
         // 触覚フィードバック
         let generator = UIImpactFeedbackGenerator(style: .medium)
         generator.impactOccurred()
-        
+
         isCalling = false
         callSent = true
-        
+        waitingForResponse = true
+
         // 近接呼び出しを送信
         friendManager.sendProximityCall(
             to: friend.id,
@@ -435,10 +478,12 @@ struct NearbyCallSheet: View {
             type: .silent,
             via: multipeerManager
         )
-        
-        // 2秒後に閉じる
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            dismiss()
+
+        // 30秒後に自動でタイムアウト
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            if waitingForResponse {
+                waitingForResponse = false
+            }
         }
     }
 }
@@ -447,7 +492,8 @@ struct NearbyCallSheet: View {
 
 struct FriendRequestsSection: View {
     let requests: [FriendRequest]
-    
+    @ObservedObject var multipeerManager: MultipeerManager
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -465,9 +511,9 @@ struct FriendRequestsSection: View {
                     .background(Color.orange)
                     .clipShape(Capsule())
             }
-            
+
             ForEach(requests) { request in
-                FriendRequestCard(request: request)
+                FriendRequestCard(request: request, multipeerManager: multipeerManager)
             }
         }
         .padding()
@@ -480,9 +526,26 @@ struct FriendRequestsSection: View {
 
 struct FriendRequestCard: View {
     let request: FriendRequest
+    @ObservedObject var multipeerManager: MultipeerManager
     @ObservedObject var friendManager = FriendManager.shared
     @ObservedObject var profileManager = UserProfileManager.shared
-    
+
+    // 表示名（リクエストに含まれている場合はそれを使用、なければプロフィールから取得）
+    private var displayName: String {
+        if let name = request.senderDisplayName, !name.isEmpty {
+            return name
+        }
+        return profileManager.getDisplayName(for: request.senderDeviceName)
+    }
+
+    // アイコン絵文字（リクエストに含まれている場合はそれを使用）
+    private var iconEmoji: String {
+        if let emoji = request.senderIconEmoji, !emoji.isEmpty {
+            return emoji
+        }
+        return profileManager.getIconEmoji(for: request.senderDeviceName)
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             // アバター
@@ -490,35 +553,38 @@ struct FriendRequestCard: View {
                 Circle()
                     .fill(Color.blue.opacity(0.3))
                     .frame(width: 50, height: 50)
-                Text(profileManager.getIconEmoji(for: request.senderDeviceName))
+                Text(iconEmoji)
                     .font(.system(size: 24))
             }
-            
+
             // 情報
             VStack(alignment: .leading, spacing: 4) {
-                Text(profileManager.getDisplayName(for: request.senderDeviceName))
+                Text(displayName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
-                Text(request.senderDeviceName)
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.5))
                 Text(request.timestamp, style: .relative)
                     .font(.caption2)
                     .foregroundColor(.white.opacity(0.5))
             }
-            
+
             Spacer()
-            
+
             // アクションボタン
             HStack(spacing: 8) {
-                Button(action: { friendManager.acceptFriendRequest(request) }) {
+                Button(action: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    friendManager.acceptFriendRequest(request, via: multipeerManager)
+                    // フレンドリストを再読み込み
+                    friendManager.loadFriends()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                }) {
                     Image(systemName: "checkmark")
                         .foregroundColor(.white)
                         .padding(10)
                         .background(Color.green)
                         .clipShape(Circle())
                 }
-                
+
                 Button(action: { friendManager.rejectFriendRequest(request) }) {
                     Image(systemName: "xmark")
                         .foregroundColor(.white)
@@ -617,7 +683,13 @@ struct FriendRowCard: View {
     let friend: Friend
     let isNearby: Bool
     @ObservedObject var profileManager = UserProfileManager.shared
-    
+    @ObservedObject var friendManager = FriendManager.shared
+
+    // friendManager.friendsから最新のデータを取得（UI更新のため）
+    private var currentFriend: Friend {
+        friendManager.friends.first(where: { $0.id == friend.id }) ?? friend
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             // アバター
@@ -625,37 +697,42 @@ struct FriendRowCard: View {
                 Circle()
                     .fill(trustColor.opacity(0.3))
                     .frame(width: 50, height: 50)
-                
+
                 Text(profileManager.getIconEmoji(for: friend.deviceName))
                     .font(.system(size: 24))
-                
-                if isNearby {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 14, height: 14)
-                        .overlay(Circle().stroke(Color.black, lineWidth: 2))
-                        .offset(x: 18, y: -18)
-                }
+
+                // オンライン/オフライン状態バッジ
+                Circle()
+                    .fill(isNearby ? Color.green : Color.gray)
+                    .frame(width: 14, height: 14)
+                    .overlay(Circle().stroke(Color.black, lineWidth: 2))
+                    .offset(x: 18, y: -18)
             }
-            
+
             // 情報
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(profileManager.getDisplayName(for: friend.deviceName))
+                    Text(profileManager.getDisplayName(for: currentFriend.deviceName))
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.white)
-                    
-                    if friend.isFavorite {
+
+                    if currentFriend.isFavorite {
                         Image(systemName: "star.fill")
                             .font(.caption2)
                             .foregroundColor(.yellow)
                     }
                 }
-                
-                Text(friend.deviceName)
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.6))
-                
+
+                // オンライン状態のテキスト表示
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(isNearby ? Color.green : Color.gray)
+                        .frame(width: 6, height: 6)
+                    Text(isNearby ? "オンライン" : "オフライン")
+                        .font(.caption2)
+                        .foregroundColor(isNearby ? .green : .white.opacity(0.5))
+                }
+
                 HStack(spacing: 6) {
                     Image(systemName: friend.trustLevel.icon)
                         .font(.caption2)
@@ -664,30 +741,46 @@ struct FriendRowCard: View {
                 }
                 .foregroundColor(trustColor)
             }
-            
+
             Spacer()
-            
+
+            // お気に入りトグル
+            Button(action: {
+                friendManager.toggleFavorite(currentFriend.id)
+            }) {
+                Image(systemName: currentFriend.isFavorite ? "star.fill" : "star")
+                    .font(.title3)
+                    .foregroundColor(currentFriend.isFavorite ? .yellow : .white.opacity(0.3))
+            }
+            .buttonStyle(PlainButtonStyle())
+
             // 信頼スコア
             VStack(spacing: 2) {
-                Text("\(friend.trustScore)")
+                Text("\(currentFriend.trustScore)")
                     .font(.system(.title3, design: .rounded, weight: .bold))
                     .foregroundColor(trustColor)
                 Text("信頼度")
                     .font(.caption2)
                     .foregroundColor(.white.opacity(0.5))
             }
-            
+
             Image(systemName: "chevron.right")
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.3))
         }
         .padding()
-        .background(Color.white.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(Color.white.opacity(0.05))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16)
+                        .stroke(isNearby ? Color.green.opacity(0.3) : Color.clear, lineWidth: 1)
+                )
+        )
     }
-    
+
     private var trustColor: Color {
-        switch friend.trustLevel {
+        switch currentFriend.trustLevel {
         case .high: return .green
         case .medium: return .blue
         case .low: return .orange
@@ -967,6 +1060,203 @@ class MotionManager: ObservableObject {
     }
 }
 
+// MARK: - フレンドステータスホイール
+struct FriendStatusWheelView: View {
+    @Binding var selectedStatus: FriendStatus
+    @Binding var isPresented: Bool
+    @State private var rotation: Double = 0
+    @State private var lastDragValue: Double = 0
+    @State private var lastSwitchTime: Date = .distantPast
+
+    private let wheelSize: CGFloat = 320
+    private let innerCircleSize: CGFloat = 100
+    private var filterOptions: [FriendStatus] { FriendStatus.allCases }
+    private var currentIndex: Int {
+        filterOptions.firstIndex(of: selectedStatus) ?? 0
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.6)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.spring(response: 0.3)) {
+                        isPresented = false
+                    }
+                }
+
+            VStack {
+                ZStack {
+                    Circle()
+                        .fill(RadialGradient(
+                            colors: [Color(red: 0.12, green: 0.16, blue: 0.22), Color(red: 0.06, green: 0.08, blue: 0.12)],
+                            center: .center,
+                            startRadius: innerCircleSize / 2,
+                            endRadius: wheelSize / 2
+                        ))
+                        .frame(width: wheelSize, height: wheelSize)
+                        .overlay(
+                            Circle()
+                                .stroke(LinearGradient(
+                                    colors: [Color.green.opacity(0.3), Color.green.opacity(0.1)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ), lineWidth: 2)
+                        )
+
+                    ForEach(Array(filterOptions.enumerated()), id: \.offset) { index, status in
+                        let anglePerItem = 360.0 / Double(filterOptions.count)
+                        let baseAngle = Double(index) * anglePerItem - 90.0
+                        let currentAngle = baseAngle + rotation
+                        let radius = (wheelSize - innerCircleSize) / 2 - 20
+
+                        Button(action: { selectStatus(at: index) }) {
+                            FriendStatusWheelIcon(
+                                status: status,
+                                isSelected: index == currentIndex
+                            )
+                        }
+                        .offset(
+                            x: cos(currentAngle * .pi / 180) * radius,
+                            y: sin(currentAngle * .pi / 180) * radius
+                        )
+                    }
+
+                    TriangleIndicator()
+                        .fill(Color.green.opacity(0.9))
+                        .frame(width: 16, height: 10)
+                        .offset(y: -wheelSize / 2 + 25)
+
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        withAnimation(.spring(response: 0.3)) {
+                            isPresented = false
+                        }
+                    }) {
+                        ZStack {
+                            Circle()
+                                .fill(RadialGradient(
+                                    colors: [Color.green.opacity(0.4), Color.green.opacity(0.2)],
+                                    center: .center,
+                                    startRadius: 0,
+                                    endRadius: 50
+                                ))
+                                .overlay(Circle().stroke(Color.green.opacity(0.5), lineWidth: 2))
+
+                            VStack(spacing: 4) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 24, weight: .bold))
+                                    .foregroundColor(.white)
+                                Text("決定")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.white.opacity(0.9))
+                            }
+                        }
+                    }
+                    .frame(width: innerCircleSize, height: innerCircleSize)
+                }
+                .frame(width: wheelSize, height: wheelSize / 2 + 30)
+                .offset(y: wheelSize / 4 - 15)
+                .clipped()
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in handleWheelDrag(value: value) }
+                        .onEnded { _ in snapToNearestPosition() }
+                )
+            }
+        }
+        .onAppear { syncRotationToCurrentIndex() }
+    }
+
+    private func syncRotationToCurrentIndex() {
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        rotation = -Double(currentIndex) * anglePerItem
+        lastDragValue = 0
+    }
+
+    private func selectStatus(at index: Int) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        selectedStatus = filterOptions[index]
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+            rotation = -Double(index) * anglePerItem
+        }
+        lastDragValue = 0
+    }
+
+    private func handleWheelDrag(value: DragGesture.Value) {
+        // 指との追従性を向上: ドラッグ量に応じて直接回転（感度を下げる）
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        let currentDragValue = Double(value.translation.width) * 0.2
+        let dragDelta = currentDragValue - lastDragValue
+        let newRotation = rotation + dragDelta
+
+        // 回転を適用（即座に反映）
+        rotation = newRotation
+        lastDragValue = currentDragValue
+
+        // 現在のインデックスを計算
+        let normalizedRotation = newRotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let newIdx = ((calculatedIndex % filterOptions.count) + filterOptions.count) % filterOptions.count
+
+        // ステータスが変わった場合のみ更新
+        if newIdx != currentIndex {
+            let minInterval: TimeInterval = 0.1
+            guard Date().timeIntervalSince(lastSwitchTime) > minInterval else { return }
+            selectedStatus = filterOptions[newIdx]
+            lastSwitchTime = Date()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private func snapToNearestPosition() {
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        let normalizedRotation = rotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let targetIndex = ((calculatedIndex % filterOptions.count) + filterOptions.count) % filterOptions.count
+        let targetRotation = -Double(targetIndex) * anglePerItem
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            rotation = targetRotation
+        }
+        // ドラッグ終了時にリセット
+        lastDragValue = 0
+    }
+}
+
+struct FriendStatusWheelIcon: View {
+    let status: FriendStatus
+    let isSelected: Bool
+    
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(status.rawValue)
+                .font(.system(size: isSelected ? 10 : 7, weight: isSelected ? .bold : .medium))
+                .foregroundColor(isSelected ? .white : .white.opacity(0.3))
+            ZStack {
+                if isSelected {
+                    Circle()
+                        .fill(Color.green.opacity(0.4))
+                        .frame(width: 46, height: 46)
+                        .blur(radius: 6)
+                }
+                Circle()
+                    .fill(isSelected ? Color.green.opacity(0.3) : Color.white.opacity(0.05))
+                    .frame(width: 38, height: 38)
+                Image(systemName: status.icon)
+                    .font(.system(size: isSelected ? 20 : 16))
+                    .foregroundColor(isSelected ? .green : .white.opacity(0.5))
+            }
+        }
+        .scaleEffect(isSelected ? 1.15 : 0.85)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isSelected)
+    }
+}
+
 #Preview {
-    FriendListView(multipeerManager: MultipeerManager())
+    FriendListView(
+        multipeerManager: MultipeerManager(),
+        selectedStatus: .constant(.all),
+        isFilterMode: .constant(false)
+    )
 }

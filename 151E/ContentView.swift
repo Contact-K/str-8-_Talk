@@ -1,32 +1,137 @@
 import SwiftUI
 import MultipeerConnectivity
 
+// MARK: - デバイス判定
+enum DeviceType {
+    case iPhone
+    case iPad
+
+    static var current: DeviceType {
+        UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone
+    }
+
+    static var isIPad: Bool {
+        current == .iPad
+    }
+}
+
 struct ContentView: View {
     @StateObject private var multipeerManager = MultipeerManager()
     @StateObject private var friendManager = FriendManager.shared
     @StateObject private var adManager = AdvertisementManager.shared
+    @StateObject private var tutorialManager = TutorialManager.shared
     @State private var isConnected = false
     @State private var selectedTab: MainTab = .threads
     @State private var filterCategory: ThreadCategory? = nil
     @State private var isFilterMode = false
     @State private var showCreateThread = false
     @State private var isPreviewShowing = false
-    
+    // フレンドタブと広告タブのフィルター状態
+    @State private var friendFilterStatus: FriendStatus = .all
+    @State private var isFriendFilterMode = false
+    @State private var adFilterCategory: AdCategory? = nil
+    @State private var isAdFilterMode = false
+    // ホームホイールの回転状態を保持（フィルター切り替え後も維持）
+    @State private var homeWheelRotation: Double = 0
+    // ホイールの表示/非表示状態
+    @State private var isWheelMinimized: Bool = false
+    // チュートリアル表示状態
+    @State private var showTutorial: Bool = false
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                TabContentView(
+        Group {
+            if DeviceType.isIPad {
+                iPadContentView(
+                    multipeerManager: multipeerManager,
+                    friendManager: friendManager,
+                    adManager: adManager,
+                    tutorialManager: tutorialManager,
+                    isConnected: $isConnected,
+                    selectedTab: $selectedTab,
+                    filterCategory: $filterCategory,
+                    isFilterMode: $isFilterMode,
+                    showCreateThread: $showCreateThread,
+                    isPreviewShowing: $isPreviewShowing,
+                    friendFilterStatus: $friendFilterStatus,
+                    isFriendFilterMode: $isFriendFilterMode,
+                    adFilterCategory: $adFilterCategory,
+                    isAdFilterMode: $isAdFilterMode,
+                    showTutorial: $showTutorial
+                )
+            } else {
+                iPhoneContentView(
+                    multipeerManager: multipeerManager,
+                    friendManager: friendManager,
+                    tutorialManager: tutorialManager,
+                    isConnected: $isConnected,
+                    selectedTab: $selectedTab,
+                    filterCategory: $filterCategory,
+                    isFilterMode: $isFilterMode,
+                    showCreateThread: $showCreateThread,
+                    isPreviewShowing: $isPreviewShowing,
+                    friendFilterStatus: $friendFilterStatus,
+                    isFriendFilterMode: $isFriendFilterMode,
+                    adFilterCategory: $adFilterCategory,
+                    isAdFilterMode: $isAdFilterMode,
+                    homeWheelRotation: $homeWheelRotation,
+                    isWheelMinimized: $isWheelMinimized,
+                    showTutorial: $showTutorial
+                )
+            }
+        }
+        .task {
+            // チュートリアル完了済みの場合のみ自動で接続開始
+            if tutorialManager.hasCompletedTutorial {
+                PermissionManager.shared.requestRequiredPermissions()
+                try? await Task.sleep(for: .seconds(0.5))
+                multipeerManager.loadThreadsFromStorage()
+                multipeerManager.startAdvertising()
+                multipeerManager.startBrowsing()
+                isConnected = true
+            }
+        }
+    }
+}
+
+// MARK: - iPhone用レイアウト
+struct iPhoneContentView: View {
+    @ObservedObject var multipeerManager: MultipeerManager
+    @ObservedObject var friendManager: FriendManager
+    @ObservedObject var tutorialManager: TutorialManager
+    @Binding var isConnected: Bool
+    @Binding var selectedTab: MainTab
+    @Binding var filterCategory: ThreadCategory?
+    @Binding var isFilterMode: Bool
+    @Binding var showCreateThread: Bool
+    @Binding var isPreviewShowing: Bool
+    @Binding var friendFilterStatus: FriendStatus
+    @Binding var isFriendFilterMode: Bool
+    @Binding var adFilterCategory: AdCategory?
+    @Binding var isAdFilterMode: Bool
+    @Binding var homeWheelRotation: Double
+    @Binding var isWheelMinimized: Bool
+    @Binding var showTutorial: Bool
+
+    var body: some View {
+        ZStack {
+            NavigationStack {
+                ZStack {
+                    TabContentView(
                     selectedTab: selectedTab,
                     multipeerManager: multipeerManager,
                     isConnected: $isConnected,
                     filterCategory: $filterCategory,
                     isFilterMode: $isFilterMode,
                     showCreateThread: $showCreateThread,
-                    isPreviewShowing: $isPreviewShowing
+                    isPreviewShowing: $isPreviewShowing,
+                    friendFilterStatus: $friendFilterStatus,
+                    isFriendFilterMode: $isFriendFilterMode,
+                    adFilterCategory: $adFilterCategory,
+                    isAdFilterMode: $isAdFilterMode
                 )
                 
                 // 受信呼び出しオーバーレイ
-                IncomingCallsOverlay()
+                ImprovedIncomingCallOverlay(multipeerManager: multipeerManager)
                 
                 // プレビュー表示中はホイールを無効化
                 if !isPreviewShowing {
@@ -34,21 +139,70 @@ struct ContentView: View {
                         Spacer()
                             .contentShape(Rectangle())
                             .allowsHitTesting(false)
-                        
-                        if isFilterMode {
-                            FilterWheelNavigation(
-                                filterCategory: $filterCategory,
-                                isFilterMode: $isFilterMode
+
+                        // 最小化時はミニホイールを表示
+                        if isWheelMinimized {
+                            MinimizedWheelButton(
+                                selectedTab: selectedTab,
+                                isMinimized: $isWheelMinimized
                             )
+                            .transition(.asymmetric(
+                                insertion: .scale.combined(with: .opacity),
+                                removal: .scale.combined(with: .opacity)
+                            ))
                         } else {
-                            ClickWheelNavigation(
-                                selectedTab: $selectedTab,
-                                isConnected: $isConnected,
-                                multipeerManager: multipeerManager
-                            )
+                            // フルサイズホイール
+                            ZStack(alignment: .topTrailing) {
+                                if isFilterMode {
+                                    FilterWheelNavigation(
+                                        filterCategory: $filterCategory,
+                                        isFilterMode: $isFilterMode
+                                    )
+                                } else if isFriendFilterMode {
+                                    FriendFilterWheelNavigation(
+                                        selectedStatus: $friendFilterStatus,
+                                        isFilterMode: $isFriendFilterMode
+                                    )
+                                } else if isAdFilterMode {
+                                    AdFilterWheelNavigation(
+                                        selectedCategory: $adFilterCategory,
+                                        isFilterMode: $isAdFilterMode
+                                    )
+                                } else {
+                                    ClickWheelNavigation(
+                                        selectedTab: $selectedTab,
+                                        isConnected: $isConnected,
+                                        multipeerManager: multipeerManager,
+                                        rotation: $homeWheelRotation
+                                    )
+                                }
+
+                                // 最小化ボタン（フィルターモード以外で表示）
+                                if !isFilterMode && !isFriendFilterMode && !isAdFilterMode {
+                                    Button(action: {
+                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                                            isWheelMinimized = true
+                                        }
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    }) {
+                                        Image(systemName: "chevron.down.circle.fill")
+                                            .font(.title2)
+                                            .foregroundColor(.white.opacity(0.6))
+                                            .background(Circle().fill(Color.black.opacity(0.3)))
+                                    }
+                                    .offset(x: -20, y: 10)
+                                }
+                            }
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .move(edge: .bottom).combined(with: .opacity)
+                            ))
                         }
                     }
                     .ignoresSafeArea(edges: .bottom)
+                    .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isWheelMinimized)
+                } else {
+                    EmptyView()
                 }
                 
                 if showCreateThread {
@@ -58,19 +212,589 @@ struct ContentView: View {
                     )
                 }
             }
+            }
+            .onAppear {
+                // チュートリアル未完了なら表示
+                if !tutorialManager.hasCompletedTutorial {
+                    showTutorial = true
+                }
+            }
+            .onChange(of: multipeerManager.connectedPeers) { oldValue, peers in
+                let nearbyNames = peers.map { $0.displayName }
+                friendManager.updateNearbyStatus(nearbyDevices: nearbyNames)
+                for peer in peers { friendManager.updateLastSeen(deviceName: peer.displayName) }
+            }
+
+            // チュートリアルオーバーレイ
+            if showTutorial {
+                TutorialView {
+                    withAnimation(.easeInOut(duration: 0.5)) {
+                        showTutorial = false
+                    }
+                    // チュートリアル完了後にP2P接続を開始
+                    Task {
+                        try? await Task.sleep(for: .seconds(0.3))
+                        multipeerManager.loadThreadsFromStorage()
+                        multipeerManager.startAdvertising()
+                        multipeerManager.startBrowsing()
+                        isConnected = true
+                    }
+                }
+                .transition(.opacity)
+                .zIndex(100)
+            }
         }
-        .task {
-            PermissionManager.shared.requestRequiredPermissions()
-            try? await Task.sleep(for: .seconds(0.5))
-            multipeerManager.startAdvertising()
-            multipeerManager.startBrowsing()
-            isConnected = true
-            // サンプルスレッドなし
+    }
+}
+
+// MARK: - iPad用レイアウト（サイドバー + メインコンテンツ）
+struct iPadContentView: View {
+    @ObservedObject var multipeerManager: MultipeerManager
+    @ObservedObject var friendManager: FriendManager
+    @ObservedObject var adManager: AdvertisementManager
+    @ObservedObject var tutorialManager: TutorialManager
+    @Binding var isConnected: Bool
+    @Binding var selectedTab: MainTab
+    @Binding var filterCategory: ThreadCategory?
+    @Binding var isFilterMode: Bool
+    @Binding var showCreateThread: Bool
+    @Binding var isPreviewShowing: Bool
+    @Binding var friendFilterStatus: FriendStatus
+    @Binding var isFriendFilterMode: Bool
+    @Binding var adFilterCategory: AdCategory?
+    @Binding var isAdFilterMode: Bool
+    @Binding var showTutorial: Bool
+
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    var body: some View {
+        ZStack {
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                // サイドバー
+                iPadSidebar(
+                    selectedTab: $selectedTab,
+                    isConnected: $isConnected,
+                    multipeerManager: multipeerManager,
+                    filterCategory: $filterCategory,
+                    isFilterMode: $isFilterMode,
+                    friendFilterStatus: $friendFilterStatus,
+                    isFriendFilterMode: $isFriendFilterMode,
+                    adFilterCategory: $adFilterCategory,
+                    isAdFilterMode: $isAdFilterMode,
+                    showCreateThread: $showCreateThread
+                )
+                .navigationSplitViewColumnWidth(min: 280, ideal: 300, max: 350)
+            } detail: {
+                // メインコンテンツ
+                iPadDetailView(
+                    selectedTab: selectedTab,
+                    multipeerManager: multipeerManager,
+                    isConnected: $isConnected,
+                    filterCategory: $filterCategory,
+                    isFilterMode: $isFilterMode,
+                    showCreateThread: $showCreateThread,
+                    isPreviewShowing: $isPreviewShowing,
+                    friendFilterStatus: $friendFilterStatus,
+                    isFriendFilterMode: $isFriendFilterMode,
+                    adFilterCategory: $adFilterCategory,
+                    isAdFilterMode: $isAdFilterMode
+                )
+            }
+            .navigationSplitViewStyle(.balanced)
+
+            // 受信呼び出しオーバーレイ
+            ImprovedIncomingCallOverlay(multipeerManager: multipeerManager)
+
+            // スレッド作成オーバーレイ
+            if showCreateThread {
+                CreateThreadOverlay(
+                    isShowing: $showCreateThread,
+                    multipeerManager: multipeerManager
+                )
+            }
+
+            // チュートリアルオーバーレイ
+            if showTutorial {
+                TutorialView {
+                    withAnimation(.easeInOut(duration: 0.5)) {
+                        showTutorial = false
+                    }
+                    Task {
+                        try? await Task.sleep(for: .seconds(0.3))
+                        multipeerManager.loadThreadsFromStorage()
+                        multipeerManager.startAdvertising()
+                        multipeerManager.startBrowsing()
+                        isConnected = true
+                    }
+                }
+                .transition(.opacity)
+                .zIndex(100)
+            }
+        }
+        .onAppear {
+            if !tutorialManager.hasCompletedTutorial {
+                showTutorial = true
+            }
         }
         .onChange(of: multipeerManager.connectedPeers) { oldValue, peers in
             let nearbyNames = peers.map { $0.displayName }
             friendManager.updateNearbyStatus(nearbyDevices: nearbyNames)
             for peer in peers { friendManager.updateLastSeen(deviceName: peer.displayName) }
+        }
+    }
+}
+
+// MARK: - iPad サイドバー
+struct iPadSidebar: View {
+    @Binding var selectedTab: MainTab
+    @Binding var isConnected: Bool
+    @ObservedObject var multipeerManager: MultipeerManager
+    @Binding var filterCategory: ThreadCategory?
+    @Binding var isFilterMode: Bool
+    @Binding var friendFilterStatus: FriendStatus
+    @Binding var isFriendFilterMode: Bool
+    @Binding var adFilterCategory: AdCategory?
+    @Binding var isAdFilterMode: Bool
+    @Binding var showCreateThread: Bool
+
+    var body: some View {
+        ZStack {
+            // 背景
+            LinearGradient(
+                colors: [
+                    Color(red: 0.08, green: 0.10, blue: 0.18),
+                    Color(red: 0.05, green: 0.08, blue: 0.15)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                // ヘッダー
+                iPadSidebarHeader(isConnected: $isConnected, peerCount: multipeerManager.connectedPeers.count, multipeerManager: multipeerManager)
+
+                Divider()
+                    .background(Color.white.opacity(0.1))
+
+                // タブリスト
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(MainTab.allCases, id: \.self) { tab in
+                            iPadSidebarTab(
+                                tab: tab,
+                                isSelected: selectedTab == tab,
+                                badgeCount: badgeCount(for: tab)
+                            ) {
+                                withAnimation(.spring(response: 0.3)) {
+                                    selectedTab = tab
+                                }
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                        }
+                    }
+                    .padding()
+
+                    // フィルターセクション（タブに応じて表示）
+                    if selectedTab == .threads {
+                        iPadFilterSection(
+                            title: "カテゴリフィルター",
+                            filterCategory: $filterCategory
+                        )
+                    } else if selectedTab == .friends {
+                        iPadFriendFilterSection(
+                            selectedStatus: $friendFilterStatus
+                        )
+                    } else if selectedTab == .ads {
+                        iPadAdFilterSection(
+                            selectedCategory: $adFilterCategory
+                        )
+                    }
+                }
+
+                Spacer()
+
+                // スレッド作成ボタン
+                if selectedTab == .threads {
+                    Button(action: {
+                        showCreateThread = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }) {
+                        HStack {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.title2)
+                            Text("スレッドを作成")
+                                .font(.headline)
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(
+                            RoundedRectangle(cornerRadius: 16)
+                                .fill(Color.cyan.opacity(0.3))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16)
+                                        .stroke(Color.cyan.opacity(0.5), lineWidth: 1)
+                                )
+                        )
+                    }
+                    .padding()
+                }
+            }
+        }
+    }
+
+    private func badgeCount(for tab: MainTab) -> Int {
+        switch tab {
+        case .threads: return multipeerManager.threads.count
+        case .friends: return FriendManager.shared.nearbyFriends
+        case .ads: return AdvertisementManager.shared.unviewedCount
+        case .shop: return ShopManager.shared.canClaimDailyBonus ? 1 : 0
+        case .settings: return 0
+        }
+    }
+}
+
+// MARK: - iPad サイドバーヘッダー
+struct iPadSidebarHeader: View {
+    @Binding var isConnected: Bool
+    let peerCount: Int
+    @ObservedObject var multipeerManager: MultipeerManager
+
+    private var statusColor: Color {
+        if !isConnected { return .gray }
+        else if peerCount > 0 { return .green }
+        else { return .orange }
+    }
+
+    private var statusText: String {
+        if !isConnected { return "オフライン" }
+        else if peerCount > 0 { return "\(peerCount)人接続中" }
+        else { return "検索中..." }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            // アプリロゴ
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.cyan.opacity(0.2))
+                        .frame(width: 50, height: 50)
+                    Image(systemName: "fish.fill")
+                        .font(.title2)
+                        .foregroundColor(.cyan)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("151E")
+                        .font(.title2.bold())
+                        .foregroundColor(.white)
+                    Text("一期一会")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.6))
+                }
+
+                Spacer()
+            }
+
+            // 接続状態
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 10, height: 10)
+                Text(statusText)
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.8))
+
+                Spacer()
+
+                Toggle("", isOn: $isConnected)
+                    .labelsHidden()
+                    .tint(.cyan)
+                    .onChange(of: isConnected) { _, newValue in
+                        if newValue {
+                            multipeerManager.startAdvertising()
+                            multipeerManager.startBrowsing()
+                        } else {
+                            multipeerManager.stopAll()
+                        }
+                    }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.white.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .padding()
+    }
+}
+
+// MARK: - iPad サイドバータブ
+struct iPadSidebarTab: View {
+    let tab: MainTab
+    let isSelected: Bool
+    let badgeCount: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(isSelected ? tab.highlightColor.opacity(0.3) : Color.white.opacity(0.05))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: tab.iconName)
+                        .font(.system(size: 18))
+                        .foregroundColor(isSelected ? tab.highlightColor : .white.opacity(0.6))
+                }
+
+                Text(tab.title)
+                    .font(.body.weight(isSelected ? .semibold : .regular))
+                    .foregroundColor(isSelected ? .white : .white.opacity(0.7))
+
+                Spacer()
+
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.caption.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(tab.highlightColor.opacity(0.6))
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(isSelected ? tab.highlightColor.opacity(0.15) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(isSelected ? tab.highlightColor.opacity(0.3) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
+// MARK: - iPad フィルターセクション（スレッド用）
+struct iPadFilterSection: View {
+    let title: String
+    @Binding var filterCategory: ThreadCategory?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white.opacity(0.5))
+                .padding(.horizontal)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    // 全て
+                    iPadFilterChip(
+                        label: "すべて",
+                        emoji: "🐟",
+                        isSelected: filterCategory == nil,
+                        color: .cyan
+                    ) {
+                        filterCategory = nil
+                    }
+
+                    ForEach(ThreadCategory.allCases, id: \.self) { category in
+                        iPadFilterChip(
+                            label: category.shortName,
+                            emoji: category.emoji,
+                            isSelected: filterCategory == category,
+                            color: category.swiftUIColor
+                        ) {
+                            filterCategory = (filterCategory == category) ? nil : category
+                        }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+        .padding(.vertical)
+    }
+}
+
+// MARK: - iPad フレンドフィルターセクション
+struct iPadFriendFilterSection: View {
+    @Binding var selectedStatus: FriendStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("ステータスフィルター")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white.opacity(0.5))
+                .padding(.horizontal)
+
+            VStack(spacing: 6) {
+                ForEach(FriendStatus.allCases, id: \.self) { status in
+                    Button(action: {
+                        selectedStatus = status
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }) {
+                        HStack {
+                            Image(systemName: status.icon)
+                                .foregroundColor(selectedStatus == status ? .green : .white.opacity(0.5))
+                            Text(status.rawValue)
+                                .font(.subheadline)
+                                .foregroundColor(selectedStatus == status ? .white : .white.opacity(0.7))
+                            Spacer()
+                            if selectedStatus == status {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.green)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(selectedStatus == status ? Color.green.opacity(0.15) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+            }
+            .padding(.horizontal)
+        }
+        .padding(.vertical)
+    }
+}
+
+// MARK: - iPad 広告フィルターセクション
+struct iPadAdFilterSection: View {
+    @Binding var selectedCategory: AdCategory?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("カテゴリフィルター")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white.opacity(0.5))
+                .padding(.horizontal)
+
+            VStack(spacing: 6) {
+                Button(action: {
+                    selectedCategory = nil
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }) {
+                    HStack {
+                        Image(systemName: "square.grid.2x2")
+                            .foregroundColor(selectedCategory == nil ? .orange : .white.opacity(0.5))
+                        Text("すべて")
+                            .font(.subheadline)
+                            .foregroundColor(selectedCategory == nil ? .white : .white.opacity(0.7))
+                        Spacer()
+                        if selectedCategory == nil {
+                            Image(systemName: "checkmark")
+                                .foregroundColor(.orange)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(selectedCategory == nil ? Color.orange.opacity(0.15) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(PlainButtonStyle())
+
+                ForEach(AdCategory.allCases, id: \.self) { category in
+                    Button(action: {
+                        selectedCategory = category
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }) {
+                        HStack {
+                            Image(systemName: category.icon)
+                                .foregroundColor(selectedCategory == category ? .orange : .white.opacity(0.5))
+                            Text(category.rawValue)
+                                .font(.subheadline)
+                                .foregroundColor(selectedCategory == category ? .white : .white.opacity(0.7))
+                            Spacer()
+                            if selectedCategory == category {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.orange)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(selectedCategory == category ? Color.orange.opacity(0.15) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+            }
+            .padding(.horizontal)
+        }
+        .padding(.vertical)
+    }
+}
+
+// MARK: - iPad フィルターチップ
+struct iPadFilterChip: View {
+    let label: String
+    let emoji: String
+    let isSelected: Bool
+    let color: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: {
+            action()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }) {
+            HStack(spacing: 6) {
+                Text(emoji)
+                    .font(.caption)
+                Text(label)
+                    .font(.caption.weight(.medium))
+            }
+            .foregroundColor(isSelected ? .white : .white.opacity(0.7))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                Capsule()
+                    .fill(isSelected ? color.opacity(0.4) : Color.white.opacity(0.08))
+            )
+            .overlay(
+                Capsule()
+                    .stroke(isSelected ? color.opacity(0.6) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
+// MARK: - iPad 詳細ビュー
+struct iPadDetailView: View {
+    let selectedTab: MainTab
+    @ObservedObject var multipeerManager: MultipeerManager
+    @Binding var isConnected: Bool
+    @Binding var filterCategory: ThreadCategory?
+    @Binding var isFilterMode: Bool
+    @Binding var showCreateThread: Bool
+    @Binding var isPreviewShowing: Bool
+    @Binding var friendFilterStatus: FriendStatus
+    @Binding var isFriendFilterMode: Bool
+    @Binding var adFilterCategory: AdCategory?
+    @Binding var isAdFilterMode: Bool
+
+    var body: some View {
+        NavigationStack {
+            TabContentView(
+                selectedTab: selectedTab,
+                multipeerManager: multipeerManager,
+                isConnected: $isConnected,
+                filterCategory: $filterCategory,
+                isFilterMode: $isFilterMode,
+                showCreateThread: $showCreateThread,
+                isPreviewShowing: $isPreviewShowing,
+                friendFilterStatus: $friendFilterStatus,
+                isFriendFilterMode: $isFriendFilterMode,
+                adFilterCategory: $adFilterCategory,
+                isAdFilterMode: $isAdFilterMode
+            )
         }
     }
 }
@@ -124,7 +848,7 @@ struct CreateThreadOverlay: View {
                 Spacer()
                 VStack(spacing: 8) {
                     Image(systemName: "lightbulb.fill").font(.title3).foregroundColor(.yellow.opacity(0.8))
-                    Text("スレッドは1時間後に自動的に消えます").font(.caption).foregroundColor(.white.opacity(0.5))
+                    Text("スレッドは15分後に自動的に消えます").font(.caption).foregroundColor(.white.opacity(0.5))
                 }.padding(.bottom, 200)
             }.background(RoundedRectangle(cornerRadius: 32).fill(.ultraThinMaterial).ignoresSafeArea())
         }.onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { isTitleFocused = true } }
@@ -133,7 +857,8 @@ struct CreateThreadOverlay: View {
     private func createThread() {
         guard !threadTitle.isEmpty else { return }
         // Multipeer経由で生成し、参加者とP2P同期を正しく初期化
-        multipeerManager.createThread(title: String(threadTitle.prefix(50)), category: selectedCategory)
+        let authorName = UIDevice.current.name
+        multipeerManager.createThread(title: String(threadTitle.prefix(50)), category: selectedCategory, author: authorName)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         withAnimation(.spring(response: 0.3)) { isShowing = false }
     }
@@ -163,13 +888,25 @@ struct CategoryPickerGrid: View {
 }
 
 enum MainTab: String, CaseIterable {
-    case threads = "ホーム", friends = "フレンド", ads = "広告", settings = "設定"
+    case threads = "ホーム", friends = "フレンド", ads = "広告", shop = "ショップ", settings = "設定"
     var iconName: String {
-        switch self { case .threads: return "fish.fill"; case .friends: return "person.2.fill"; case .ads: return "megaphone.fill"; case .settings: return "gearshape.fill" }
+        switch self {
+        case .threads: return "fish.fill"
+        case .friends: return "person.2.fill"
+        case .ads: return "megaphone.fill"
+        case .shop: return "star.fill"
+        case .settings: return "gearshape.fill"
+        }
     }
     var title: String { rawValue }
     var highlightColor: Color {
-        switch self { case .threads: return .cyan; case .friends: return .green; case .ads: return .orange; case .settings: return .gray }
+        switch self {
+        case .threads: return .cyan
+        case .friends: return .green
+        case .ads: return .orange
+        case .shop: return .yellow
+        case .settings: return .gray
+        }
     }
 }
 
@@ -181,12 +918,17 @@ struct TabContentView: View {
     @Binding var isFilterMode: Bool
     @Binding var showCreateThread: Bool
     @Binding var isPreviewShowing: Bool
+    @Binding var friendFilterStatus: FriendStatus
+    @Binding var isFriendFilterMode: Bool
+    @Binding var adFilterCategory: AdCategory?
+    @Binding var isAdFilterMode: Bool
     
     var body: some View {
         switch selectedTab {
         case .threads: ThreadListView(multipeerManager: multipeerManager, filterCategory: $filterCategory, isFilterMode: $isFilterMode, showCreateThread: $showCreateThread, isPreviewShowing: $isPreviewShowing)
-        case .friends: FriendListView(multipeerManager: multipeerManager)
-        case .ads: AdvertisementListView()
+        case .friends: FriendListView(multipeerManager: multipeerManager, selectedStatus: $friendFilterStatus, isFilterMode: $isFriendFilterMode)
+        case .ads: AdvertisementListView(multipeerManager: multipeerManager, selectedCategory: $adFilterCategory, isFilterMode: $isAdFilterMode)
+        case .shop: ShopView()
         case .settings: SettingsView(multipeerManager: multipeerManager, isConnected: $isConnected)
         }
     }
@@ -196,6 +938,7 @@ struct FilterWheelNavigation: View {
     @Binding var filterCategory: ThreadCategory?
     @Binding var isFilterMode: Bool
     @State private var rotation: Double = 0
+    @State private var lastDragValue: Double = 0
     @State private var lastSwitchTime: Date = .distantPast
     private let wheelSize: CGFloat = 320
     private let innerCircleSize: CGFloat = 100
@@ -204,7 +947,7 @@ struct FilterWheelNavigation: View {
         if let c = filterCategory { return (ThreadCategory.allCases.firstIndex(of: c) ?? 0) + 1 }
         return 0
     }
-    
+
     var body: some View {
         ZStack {
             Circle().fill(RadialGradient(colors: [Color(red: 0.12, green: 0.16, blue: 0.22), Color(red: 0.06, green: 0.08, blue: 0.12)], center: .center, startRadius: innerCircleSize / 2, endRadius: wheelSize / 2)).frame(width: wheelSize, height: wheelSize).overlay(Circle().stroke(LinearGradient(colors: [Color.cyan.opacity(0.3), Color.cyan.opacity(0.1)], startPoint: .top, endPoint: .bottom), lineWidth: 2))
@@ -213,7 +956,11 @@ struct FilterWheelNavigation: View {
                 let baseAngle = Double(index) * anglePerItem - 90.0
                 let currentAngle = baseAngle + rotation
                 let radius = (wheelSize - innerCircleSize) / 2 - 20
-                FilterOptionIcon(category: category, isSelected: index == currentIndex).offset(x: cos(currentAngle * .pi / 180) * radius, y: sin(currentAngle * .pi / 180) * radius)
+                // タップ可能なアイコン
+                Button(action: { selectCategory(at: index) }) {
+                    FilterOptionIcon(category: category, isSelected: index == currentIndex)
+                }
+                .offset(x: cos(currentAngle * .pi / 180) * radius, y: sin(currentAngle * .pi / 180) * radius)
             }
             TriangleIndicator().fill(Color.cyan.opacity(0.9)).frame(width: 16, height: 10).offset(y: -wheelSize / 2 + 25)
             Button(action: { UIImpactFeedbackGenerator(style: .medium).impactOccurred(); withAnimation(.spring(response: 0.3)) { isFilterMode = false } }) {
@@ -222,18 +969,69 @@ struct FilterWheelNavigation: View {
                     VStack(spacing: 4) { Image(systemName: "checkmark").font(.system(size: 24, weight: .bold)).foregroundColor(.white); Text("決定").font(.system(size: 11, weight: .bold)).foregroundColor(.white.opacity(0.9)) }
                 }
             }.frame(width: innerCircleSize, height: innerCircleSize)
-        }.frame(width: wheelSize, height: wheelSize / 2 + 30).offset(y: wheelSize / 4 - 15).clipped().gesture(DragGesture().onChanged { v in handleWheelDrag(value: v) })
+        }.frame(width: wheelSize, height: wheelSize / 2 + 30).offset(y: wheelSize / 4 - 15).clipped().gesture(
+            DragGesture()
+                .onChanged { v in handleWheelDrag(value: v) }
+                .onEnded { _ in snapToNearestPosition() }
+        )
+        .onAppear { syncRotationToCurrentIndex() }
     }
-    
-    private func handleWheelDrag(value: DragGesture.Value) {
-        guard Date().timeIntervalSince(lastSwitchTime) > 0.25 else { return }
-        if abs(value.translation.width) > 30 {
-            let dir = value.translation.width > 0 ? -1 : 1
-            let newIdx = (currentIndex + dir + filterOptions.count) % filterOptions.count
-            let anglePerItem = 360.0 / Double(filterOptions.count)
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { rotation = -Double(newIdx) * anglePerItem; filterCategory = filterOptions[newIdx] }
-            lastSwitchTime = Date(); UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+    private func syncRotationToCurrentIndex() {
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        rotation = -Double(currentIndex) * anglePerItem
+        lastDragValue = 0
+    }
+
+    private func selectCategory(at index: Int) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        filterCategory = filterOptions[index]
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+            rotation = -Double(index) * anglePerItem
         }
+        lastDragValue = 0
+    }
+
+    private func handleWheelDrag(value: DragGesture.Value) {
+        // 指との追従性を向上: ドラッグ量に応じて直接回転（感度を下げる）
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        let currentDragValue = Double(value.translation.width) * 0.2
+        let dragDelta = currentDragValue - lastDragValue
+        let newRotation = rotation + dragDelta
+
+        // 回転を適用（即座に反映）
+        rotation = newRotation
+        lastDragValue = currentDragValue
+
+        // 現在のインデックスを計算
+        let normalizedRotation = newRotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let newIdx = ((calculatedIndex % filterOptions.count) + filterOptions.count) % filterOptions.count
+
+        // カテゴリが変わった場合のみ更新
+        if newIdx != currentIndex {
+            let minInterval: TimeInterval = 0.1
+            guard Date().timeIntervalSince(lastSwitchTime) > minInterval else { return }
+            filterCategory = filterOptions[newIdx]
+            lastSwitchTime = Date()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private func snapToNearestPosition() {
+        // ドラッグ終了時に最も近い位置にスナップ
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        let normalizedRotation = rotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let targetIndex = ((calculatedIndex % filterOptions.count) + filterOptions.count) % filterOptions.count
+        let targetRotation = -Double(targetIndex) * anglePerItem
+
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            rotation = targetRotation
+        }
+        // ドラッグ終了時にリセット
+        lastDragValue = 0
     }
 }
 
@@ -260,7 +1058,8 @@ struct ClickWheelNavigation: View {
     @Binding var selectedTab: MainTab
     @Binding var isConnected: Bool
     @ObservedObject var multipeerManager: MultipeerManager
-    @State private var rotation: Double = 0
+    @Binding var rotation: Double
+    @State private var lastDragValue: Double = 0
     @State private var isLongPressing = false
     @State private var longPressProgress: CGFloat = 0
     @State private var showToggleRipple = false
@@ -273,24 +1072,80 @@ struct ClickWheelNavigation: View {
         ZStack {
             Circle().fill(RadialGradient(colors: [Color(red: 0.16, green: 0.16, blue: 0.20), Color(red: 0.08, green: 0.08, blue: 0.10)], center: .center, startRadius: innerCircleSize / 2, endRadius: wheelSize / 2)).frame(width: wheelSize, height: wheelSize).overlay(Circle().stroke(LinearGradient(colors: [Color.white.opacity(0.15), Color.white.opacity(0.03)], startPoint: .top, endPoint: .bottom), lineWidth: 2))
             ForEach(Array(MainTab.allCases.enumerated()), id: \.element) { index, tab in
-                let baseAngle = Double(index) * 90.0 - 90.0
+                let anglePerItem = 360.0 / Double(MainTab.allCases.count) // 5タブ=72度
+                let baseAngle = Double(index) * anglePerItem - 90.0
                 let currentAngle = baseAngle + rotation
                 let radius = (wheelSize - innerCircleSize) / 2 - 20
-                WheelTabIcon(tab: tab, isSelected: tab == selectedTab).offset(x: cos(currentAngle * .pi / 180) * radius, y: sin(currentAngle * .pi / 180) * radius)
+                Button(action: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    snapToTab(tab)
+                }) {
+                    WheelTabIcon(tab: tab, isSelected: tab == selectedTab)
+                }
+                .offset(x: cos(currentAngle * .pi / 180) * radius, y: sin(currentAngle * .pi / 180) * radius)
             }
             TriangleIndicator().fill(Color.white.opacity(0.9)).frame(width: 16, height: 10).offset(y: -wheelSize / 2 + 25)
             CenterStatusButton(isConnected: $isConnected, isLongPressing: $isLongPressing, longPressProgress: $longPressProgress, showRipple: $showToggleRipple, peerCount: multipeerManager.connectedPeers.count, multipeerManager: multipeerManager).frame(width: innerCircleSize, height: innerCircleSize)
-        }.frame(width: wheelSize, height: wheelSize / 2 + 30).offset(y: wheelSize / 4 - 15).clipped().gesture(DragGesture().onChanged { v in handleWheelDrag(value: v) })
+        }.frame(width: wheelSize, height: wheelSize / 2 + 30).offset(y: wheelSize / 4 - 15).clipped().gesture(
+            DragGesture()
+                .onChanged { v in handleWheelDrag(value: v) }
+                .onEnded { _ in snapToNearestPosition() }
+        )
+    }
+
+    private func handleWheelDrag(value: DragGesture.Value) {
+        // 指との追従性を向上: ドラッグ量に応じて直接回転（感度を下げる）
+        let anglePerItem = 360.0 / Double(MainTab.allCases.count)
+        let currentDragValue = Double(value.translation.width) * 0.2
+        let dragDelta = currentDragValue - lastDragValue
+        let newRotation = rotation + dragDelta
+
+        // 回転を適用（即座に反映）
+        rotation = newRotation
+        lastDragValue = currentDragValue
+
+        // 現在のインデックスを計算
+        let normalizedRotation = newRotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let newIdx = (calculatedIndex + MainTab.allCases.count) % MainTab.allCases.count
+
+        // タブが変わった場合のみ更新
+        if newIdx != currentTabIndex {
+            let minInterval: TimeInterval = 0.1
+            guard Date().timeIntervalSince(lastSwitchTime) > minInterval else { return }
+            selectedTab = MainTab.allCases[newIdx]
+            lastSwitchTime = Date()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
     }
     
-    private func handleWheelDrag(value: DragGesture.Value) {
-        guard Date().timeIntervalSince(lastSwitchTime) > 0.35 else { return }
-        if abs(value.translation.width) > 40 {
-            let dir = value.translation.width > 0 ? -1 : 1
-            let newIdx = (currentTabIndex + dir + MainTab.allCases.count) % MainTab.allCases.count
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { rotation = -Double(newIdx) * 90.0; selectedTab = MainTab.allCases[newIdx] }
-            lastSwitchTime = Date(); UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    private func snapToNearestPosition() {
+        // ドラッグ終了時に最も近い位置にスナップ（タブ数に応じた等間隔：4タブなら90度）
+        let anglePerItem = 360.0 / Double(MainTab.allCases.count)
+        let normalizedRotation = rotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let targetIndex = (calculatedIndex + MainTab.allCases.count) % MainTab.allCases.count
+        let targetRotation = -Double(targetIndex) * anglePerItem
+        
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            rotation = targetRotation
         }
+        
+        // ドラッグ終了時にリセット
+        lastDragValue = 0
+    }
+    
+    private func snapToTab(_ tab: MainTab) {
+        // アイコンタップ時にセンターまで移動
+        guard let targetIndex = MainTab.allCases.firstIndex(of: tab) else { return }
+        let anglePerItem = 360.0 / Double(MainTab.allCases.count)
+        let targetRotation = -Double(targetIndex) * anglePerItem
+        
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+            rotation = targetRotation
+            selectedTab = tab
+        }
+        lastDragValue = 0
     }
 }
 
@@ -318,6 +1173,251 @@ struct WheelTabIcon: View {
                 Image(systemName: tab.iconName).font(.system(size: isSelected ? 20 : 16, weight: isSelected ? .bold : .medium)).foregroundColor(isSelected ? tab.highlightColor : .white.opacity(0.35))
             }
         }.scaleEffect(isSelected ? 1.1 : 0.9).animation(.spring(response: 0.3, dampingFraction: 0.7), value: isSelected)
+    }
+}
+
+// MARK: - フレンドフィルターホイール
+struct FriendFilterWheelNavigation: View {
+    @Binding var selectedStatus: FriendStatus
+    @Binding var isFilterMode: Bool
+    @State private var rotation: Double = 0
+    @State private var lastDragValue: Double = 0
+    @State private var lastSwitchTime: Date = .distantPast
+    private let wheelSize: CGFloat = 320
+    private let innerCircleSize: CGFloat = 100
+    private var filterOptions: [FriendStatus] { FriendStatus.allCases }
+    private var currentIndex: Int {
+        filterOptions.firstIndex(of: selectedStatus) ?? 0
+    }
+
+    var body: some View {
+        ZStack {
+            Circle().fill(RadialGradient(colors: [Color(red: 0.12, green: 0.16, blue: 0.22), Color(red: 0.06, green: 0.08, blue: 0.12)], center: .center, startRadius: innerCircleSize / 2, endRadius: wheelSize / 2)).frame(width: wheelSize, height: wheelSize).overlay(Circle().stroke(LinearGradient(colors: [Color.green.opacity(0.3), Color.green.opacity(0.1)], startPoint: .top, endPoint: .bottom), lineWidth: 2))
+            ForEach(Array(filterOptions.enumerated()), id: \.offset) { index, status in
+                let anglePerItem = 360.0 / Double(filterOptions.count)
+                let baseAngle = Double(index) * anglePerItem - 90.0
+                let currentAngle = baseAngle + rotation
+                let radius = (wheelSize - innerCircleSize) / 2 - 20
+                Button(action: { selectStatus(at: index) }) {
+                    FriendFilterOptionIcon(status: status, isSelected: index == currentIndex)
+                }
+                .offset(x: cos(currentAngle * .pi / 180) * radius, y: sin(currentAngle * .pi / 180) * radius)
+            }
+            TriangleIndicator().fill(Color.green.opacity(0.9)).frame(width: 16, height: 10).offset(y: -wheelSize / 2 + 25)
+            Button(action: { UIImpactFeedbackGenerator(style: .medium).impactOccurred(); withAnimation(.spring(response: 0.3)) { isFilterMode = false } }) {
+                ZStack {
+                    Circle().fill(RadialGradient(colors: [Color.green.opacity(0.4), Color.green.opacity(0.2)], center: .center, startRadius: 0, endRadius: 50)).overlay(Circle().stroke(Color.green.opacity(0.5), lineWidth: 2))
+                    VStack(spacing: 4) { Image(systemName: "checkmark").font(.system(size: 24, weight: .bold)).foregroundColor(.white); Text("決定").font(.system(size: 11, weight: .bold)).foregroundColor(.white.opacity(0.9)) }
+                }
+            }.frame(width: innerCircleSize, height: innerCircleSize)
+        }.frame(width: wheelSize, height: wheelSize / 2 + 30).offset(y: wheelSize / 4 - 15).clipped().gesture(
+            DragGesture()
+                .onChanged { v in handleWheelDrag(value: v) }
+                .onEnded { _ in snapToNearestPosition() }
+        )
+        .onAppear { syncRotationToCurrentIndex() }
+    }
+
+    private func syncRotationToCurrentIndex() {
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        rotation = -Double(currentIndex) * anglePerItem
+        lastDragValue = 0
+    }
+
+    private func selectStatus(at index: Int) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        selectedStatus = filterOptions[index]
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+            rotation = -Double(index) * anglePerItem
+        }
+        lastDragValue = 0
+    }
+
+    private func handleWheelDrag(value: DragGesture.Value) {
+        // 指との追従性を向上: ドラッグ量に応じて直接回転（感度を下げる）
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        let currentDragValue = Double(value.translation.width) * 0.2
+        let dragDelta = currentDragValue - lastDragValue
+        let newRotation = rotation + dragDelta
+
+        // 回転を適用（即座に反映）
+        rotation = newRotation
+        lastDragValue = currentDragValue
+
+        // 現在のインデックスを計算
+        let normalizedRotation = newRotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let newIdx = ((calculatedIndex % filterOptions.count) + filterOptions.count) % filterOptions.count
+
+        // ステータスが変わった場合のみ更新
+        if newIdx != currentIndex {
+            let minInterval: TimeInterval = 0.1
+            guard Date().timeIntervalSince(lastSwitchTime) > minInterval else { return }
+            selectedStatus = filterOptions[newIdx]
+            lastSwitchTime = Date()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private func snapToNearestPosition() {
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        let normalizedRotation = rotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let targetIndex = ((calculatedIndex % filterOptions.count) + filterOptions.count) % filterOptions.count
+        let targetRotation = -Double(targetIndex) * anglePerItem
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            rotation = targetRotation
+        }
+        // ドラッグ終了時にリセット
+        lastDragValue = 0
+    }
+}
+
+struct FriendFilterOptionIcon: View {
+    let status: FriendStatus
+    let isSelected: Bool
+    
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(status.rawValue).font(.system(size: isSelected ? 10 : 7, weight: isSelected ? .bold : .medium)).foregroundColor(isSelected ? .white : .white.opacity(0.3))
+            ZStack {
+                if isSelected { Circle().fill(Color.green.opacity(0.4)).frame(width: 46, height: 46).blur(radius: 6) }
+                Circle().fill(isSelected ? Color.green.opacity(0.3) : Color.white.opacity(0.05)).frame(width: 38, height: 38)
+                Image(systemName: status.icon).font(.system(size: isSelected ? 20 : 16)).foregroundColor(isSelected ? .green : .white.opacity(0.5))
+            }
+        }.scaleEffect(isSelected ? 1.15 : 0.85).animation(.spring(response: 0.3, dampingFraction: 0.7), value: isSelected)
+    }
+}
+
+// MARK: - 広告フィルターホイール
+struct AdFilterWheelNavigation: View {
+    @Binding var selectedCategory: AdCategory?
+    @Binding var isFilterMode: Bool
+    @State private var rotation: Double = 0
+    @State private var lastDragValue: Double = 0
+    @State private var lastSwitchTime: Date = .distantPast
+    private let wheelSize: CGFloat = 320
+    private let innerCircleSize: CGFloat = 100
+    private var filterOptions: [AdCategory?] { [nil] + AdCategory.allCases.map { $0 as AdCategory? } }
+    private var currentIndex: Int {
+        if let c = selectedCategory { return (AdCategory.allCases.firstIndex(of: c) ?? 0) + 1 }
+        return 0
+    }
+
+    var body: some View {
+        ZStack {
+            Circle().fill(RadialGradient(colors: [Color(red: 0.12, green: 0.16, blue: 0.22), Color(red: 0.06, green: 0.08, blue: 0.12)], center: .center, startRadius: innerCircleSize / 2, endRadius: wheelSize / 2)).frame(width: wheelSize, height: wheelSize).overlay(Circle().stroke(LinearGradient(colors: [Color.orange.opacity(0.3), Color.orange.opacity(0.1)], startPoint: .top, endPoint: .bottom), lineWidth: 2))
+            ForEach(Array(filterOptions.enumerated()), id: \.offset) { index, category in
+                let anglePerItem = 360.0 / Double(filterOptions.count)
+                let baseAngle = Double(index) * anglePerItem - 90.0
+                let currentAngle = baseAngle + rotation
+                let radius = (wheelSize - innerCircleSize) / 2 - 20
+                Button(action: { selectCategory(at: index) }) {
+                    AdFilterOptionIcon(category: category, isSelected: index == currentIndex)
+                }
+                .buttonStyle(.plain)
+                .offset(x: cos(currentAngle * .pi / 180) * radius, y: sin(currentAngle * .pi / 180) * radius)
+            }
+            TriangleIndicator().fill(Color.orange.opacity(0.9)).frame(width: 16, height: 10).offset(y: -wheelSize / 2 + 25)
+            Button(action: { UIImpactFeedbackGenerator(style: .medium).impactOccurred(); withAnimation(.spring(response: 0.3)) { isFilterMode = false } }) {
+                ZStack {
+                    Circle().fill(RadialGradient(colors: [Color.orange.opacity(0.4), Color.orange.opacity(0.2)], center: .center, startRadius: 0, endRadius: 50)).overlay(Circle().stroke(Color.orange.opacity(0.5), lineWidth: 2))
+                    VStack(spacing: 4) { Image(systemName: "checkmark").font(.system(size: 24, weight: .bold)).foregroundColor(.white); Text("決定").font(.system(size: 11, weight: .bold)).foregroundColor(.white.opacity(0.9)) }
+                }
+            }.frame(width: innerCircleSize, height: innerCircleSize)
+        }.frame(width: wheelSize, height: wheelSize / 2 + 30).offset(y: wheelSize / 4 - 15).clipped().gesture(
+            DragGesture()
+                .onChanged { v in handleWheelDrag(value: v) }
+                .onEnded { _ in snapToNearestPosition() }
+        )
+        .onAppear { syncRotationToCurrentIndex() }
+    }
+
+    private func syncRotationToCurrentIndex() {
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        rotation = -Double(currentIndex) * anglePerItem
+        lastDragValue = 0
+    }
+
+    private func selectCategory(at index: Int) {
+        guard index != currentIndex else { return }
+        selectedCategory = filterOptions[index]
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+            rotation = -Double(index) * anglePerItem
+        }
+        lastDragValue = 0
+    }
+
+    private func handleWheelDrag(value: DragGesture.Value) {
+        // 指との追従性を向上: ドラッグ量に応じて直接回転（感度を下げる）
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        let currentDragValue = Double(value.translation.width) * 0.2
+        let dragDelta = currentDragValue - lastDragValue
+        let newRotation = rotation + dragDelta
+
+        // 回転を適用（即座に反映）
+        rotation = newRotation
+        lastDragValue = currentDragValue
+
+        // 現在のインデックスを計算
+        let normalizedRotation = newRotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let newIdx = ((calculatedIndex % filterOptions.count) + filterOptions.count) % filterOptions.count
+
+        // カテゴリが変わった場合のみ更新
+        if newIdx != currentIndex {
+            let minInterval: TimeInterval = 0.1
+            guard Date().timeIntervalSince(lastSwitchTime) > minInterval else { return }
+            selectedCategory = filterOptions[newIdx]
+            lastSwitchTime = Date()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private func snapToNearestPosition() {
+        let anglePerItem = 360.0 / Double(filterOptions.count)
+        let normalizedRotation = rotation.truncatingRemainder(dividingBy: 360.0)
+        let calculatedIndex = Int(round(-normalizedRotation / anglePerItem))
+        let targetIndex = ((calculatedIndex % filterOptions.count) + filterOptions.count) % filterOptions.count
+        let targetRotation = -Double(targetIndex) * anglePerItem
+
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            rotation = targetRotation
+        }
+        // ドラッグ終了時にリセット
+        lastDragValue = 0
+    }
+}
+
+struct AdFilterOptionIcon: View {
+    let category: AdCategory?
+    let isSelected: Bool
+    private var icon: String { category?.icon ?? "square.grid.2x2" }
+    private var title: String { category?.rawValue ?? "すべて" }
+    private var color: Color {
+        guard let category = category else { return .gray }
+        switch category.color {
+        case "orange": return .orange
+        case "blue": return .blue
+        case "green": return .green
+        case "purple": return .purple
+        case "brown": return .brown
+        default: return .gray
+        }
+    }
+    
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(title).font(.system(size: isSelected ? 10 : 7, weight: isSelected ? .bold : .medium)).foregroundColor(isSelected ? .white : .white.opacity(0.3))
+            ZStack {
+                if isSelected { Circle().fill(color.opacity(0.4)).frame(width: 46, height: 46).blur(radius: 6) }
+                Circle().fill(isSelected ? color.opacity(0.3) : Color.white.opacity(0.05)).frame(width: 38, height: 38)
+                Image(systemName: icon).font(.system(size: isSelected ? 20 : 16)).foregroundColor(isSelected ? color : .white.opacity(0.5))
+            }
+        }.scaleEffect(isSelected ? 1.15 : 0.85).animation(.spring(response: 0.3, dampingFraction: 0.7), value: isSelected)
     }
 }
 
@@ -360,14 +1460,85 @@ struct CenterStatusButton: View {
     }
 }
 
+// MARK: - 最小化ホイールボタン
+struct MinimizedWheelButton: View {
+    let selectedTab: MainTab
+    @Binding var isMinimized: Bool
+
+    var body: some View {
+        Button(action: {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                isMinimized = false
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }) {
+            HStack(spacing: 12) {
+                // 現在のタブアイコン
+                ZStack {
+                    Circle()
+                        .fill(selectedTab.highlightColor.opacity(0.3))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: selectedTab.iconName)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(selectedTab.highlightColor)
+                }
+
+                Text(selectedTab.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+
+                Spacer()
+
+                // 展開インジケーター
+                Image(systemName: "chevron.up")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.white.opacity(0.6))
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(
+                ZStack {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    selectedTab.highlightColor.opacity(0.2),
+                                    selectedTab.highlightColor.opacity(0.05)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                    Capsule()
+                        .stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.2), Color.white.opacity(0.05)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                }
+            )
+            .shadow(color: Color.black.opacity(0.2), radius: 10, x: 0, y: 5)
+        }
+        .frame(width: 200)
+        .padding(.bottom, 30)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var multipeerManager: MultipeerManager
     @Binding var isConnected: Bool
     @ObservedObject var friendManager = FriendManager.shared
     @ObservedObject var adManager = AdvertisementManager.shared
+    @ObservedObject var profileManager = UserProfileManager.shared
     @State private var showSavedThreads = false
     @State private var savedThreads: [Thread] = []
-    
+    @State private var showProfileSettings = false
+
     var body: some View {
         ZStack {
             // 背景グラデーション
@@ -380,12 +1551,60 @@ struct SettingsView: View {
                 endPoint: .bottom
             )
             .ignoresSafeArea()
-            
+
             ScrollView {
                 VStack(spacing: 24) {
                     // ヘッダー
                     SettingsHeader()
-                    
+
+                    // プロフィールカード
+                    SettingsCard {
+                        VStack(spacing: 16) {
+                            HStack {
+                                Image(systemName: "person.circle.fill")
+                                    .font(.title2)
+                                    .foregroundColor(.blue)
+                                Text("プロフィール")
+                                    .font(.headline.weight(.bold))
+                                    .foregroundColor(.white)
+                                Spacer()
+                                Button(action: { showProfileSettings = true }) {
+                                    HStack(spacing: 4) {
+                                        Text("編集")
+                                            .font(.caption.weight(.semibold))
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2)
+                                    }
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color.blue.opacity(0.3))
+                                    .clipShape(Capsule())
+                                }
+                            }
+
+                            HStack(spacing: 16) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.blue.opacity(0.3))
+                                        .frame(width: 60, height: 60)
+                                    Text(profileManager.myProfile?.iconEmoji ?? "😀")
+                                        .font(.system(size: 32))
+                                }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(profileManager.myProfile?.displayName ?? UIDevice.current.name)
+                                        .font(.headline)
+                                        .foregroundColor(.white)
+                                    Text("デバイス: \(UIDevice.current.name)")
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.6))
+                                }
+                                Spacer()
+                            }
+                        }
+                    }
+
                     // 接続状態カード
                     SettingsCard {
                         VStack(spacing: 16) {
@@ -576,16 +1795,22 @@ struct SettingsView: View {
                 .padding()
             }
         }
-        .navigationTitle("設定")
-        .navigationBarTitleDisplayMode(.large)
         .onAppear {
             loadSavedThreads()
+        }
+        .onChange(of: showSavedThreads) { _, newValue in
+            if newValue {
+                loadSavedThreads()
+            }
         }
         .sheet(isPresented: $showSavedThreads) {
             SavedThreadsView(threads: savedThreads, multipeerManager: multipeerManager)
         }
+        .sheet(isPresented: $showProfileSettings) {
+            ProfileSettingsView(multipeerManager: multipeerManager)
+        }
     }
-    
+
     private func loadSavedThreads() {
         savedThreads = StorageManager.shared.fetchAllThreads()
     }
@@ -714,7 +1939,8 @@ struct SavedThreadsView: View {
                 }
             }
             .navigationDestination(item: $selectedThread) { thread in
-                ThreadDetailView(multipeerManager: multipeerManager, thread: thread)
+                // 保存スレッドは読み取り専用（メッセージ送信不可）
+                ThreadDetailView(multipeerManager: multipeerManager, thread: thread, isReadOnly: true)
             }
         }
     }
@@ -751,7 +1977,7 @@ struct SavedThreadCard: View {
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.7))
                         
-                        Label(thread.lastUpdate, style: .relative)
+                        Text(thread.lastUpdate, style: .relative)
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.7))
                     }

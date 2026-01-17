@@ -136,14 +136,41 @@ struct FriendRequest: Codable, Identifiable {
     let id: UUID
     let senderDeviceName: String
     let senderPublicKey: Data
+    let recipientDeviceName: String  // 受取人のデバイス名
     let message: String
     let timestamp: Date
-    
-    init(senderDeviceName: String, senderPublicKey: Data, message: String = "") {
+    // プロフィール情報（表示用）
+    var senderDisplayName: String?
+    var senderIconEmoji: String?
+
+    init(senderDeviceName: String, recipientDeviceName: String, senderPublicKey: Data, message: String = "", displayName: String? = nil, iconEmoji: String? = nil) {
         self.id = UUID()
         self.senderDeviceName = senderDeviceName
+        self.recipientDeviceName = recipientDeviceName
         self.senderPublicKey = senderPublicKey
         self.message = message
+        self.timestamp = Date()
+        self.senderDisplayName = displayName
+        self.senderIconEmoji = iconEmoji
+    }
+}
+
+// MARK: - Friend Request Response
+
+struct FriendRequestResponse: Codable, Identifiable {
+    let id: UUID
+    let requestID: UUID
+    let responderDeviceName: String
+    let responderPublicKey: Data
+    let accepted: Bool
+    let timestamp: Date
+
+    init(requestID: UUID, responderDeviceName: String, responderPublicKey: Data, accepted: Bool) {
+        self.id = UUID()
+        self.requestID = requestID
+        self.responderDeviceName = responderDeviceName
+        self.responderPublicKey = responderPublicKey
+        self.accepted = accepted
         self.timestamp = Date()
     }
 }
@@ -174,6 +201,26 @@ struct ProximityCall: Codable, Identifiable {
     }
 }
 
+// MARK: - Proximity Call Response
+
+struct ProximityCallResponse: Codable, Identifiable, Equatable {
+    let id: UUID
+    let callID: UUID
+    let responderDeviceName: String
+    let accepted: Bool
+    let message: String
+    let timestamp: Date
+
+    init(callID: UUID, responderDeviceName: String, accepted: Bool, message: String = "") {
+        self.id = UUID()
+        self.callID = callID
+        self.responderDeviceName = responderDeviceName
+        self.accepted = accepted
+        self.message = message
+        self.timestamp = Date()
+    }
+}
+
 // MARK: - Friend Manager
 
 @MainActor
@@ -196,14 +243,27 @@ class FriendManager: ObservableObject {
     
     private func setupContainer() {
         let schema = Schema([StoredFriend.self])
-        let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
-        
+        let configuration = ModelConfiguration("FriendStore", schema: schema, isStoredInMemoryOnly: false)
+
         do {
             modelContainer = try ModelContainer(for: schema, configurations: [configuration])
-            modelContext = ModelContext(modelContainer!)
-            print("✅ フレンド管理ストレージを初期化")
+            if let container = modelContainer {
+                modelContext = ModelContext(container)
+                print("✅ フレンド管理ストレージを初期化")
+            }
         } catch {
             print("❌ フレンド管理の初期化エラー: \(error)")
+            // フォールバック: インメモリで動作
+            do {
+                let fallbackConfig = ModelConfiguration("FriendStore", schema: schema, isStoredInMemoryOnly: true)
+                modelContainer = try ModelContainer(for: schema, configurations: [fallbackConfig])
+                if let container = modelContainer {
+                    modelContext = ModelContext(container)
+                    print("⚠️ フレンド管理: インメモリモードで初期化")
+                }
+            } catch {
+                print("❌ フレンド管理: インメモリ初期化も失敗: \(error)")
+            }
         }
     }
     
@@ -248,6 +308,9 @@ class FriendManager: ObservableObject {
             try context.save()
             friends.append(friend)
             print("✅ フレンドを追加: \(friend.deviceName)")
+
+            // フレンド追加時にスターを獲得
+            ShopManager.shared.earnStars(amount: 5, reason: .friendAdded)
         } catch {
             print("❌ フレンド追加エラー: \(error)")
         }
@@ -317,50 +380,78 @@ class FriendManager: ObservableObject {
             friends[index].isNearby = nearbyDevices.contains(friends[index].deviceName)
         }
     }
+
+    func toggleFavorite(_ friendID: UUID) {
+        guard let index = friends.firstIndex(where: { $0.id == friendID }) else { return }
+
+        // 明示的にUI更新をトリガー
+        objectWillChange.send()
+
+        friends[index].isFavorite.toggle()
+        updateFriend(friends[index])
+        print("⭐️ お気に入り切り替え: \(friends[index].deviceName) → \(friends[index].isFavorite)")
+    }
     
     // MARK: - Friend Requests
     
     func sendFriendRequest(to deviceName: String, publicKey: Data, message: String = "", via multipeerManager: MultipeerManager? = nil) {
+        // 自分自身には送信できない
+        guard deviceName != UIDevice.current.name else {
+            print("⚠️ 自分自身にフレンドリクエストは送信できません")
+            return
+        }
+
+        // 自分のプロフィール情報を取得
+        let myProfile = UserProfileManager.shared.myProfile
         let request = FriendRequest(
             senderDeviceName: UIDevice.current.name,
+            recipientDeviceName: deviceName,
             senderPublicKey: CryptoManager.shared.publicKey.rawRepresentation,
-            message: message
+            message: message,
+            displayName: myProfile?.displayName,
+            iconEmoji: myProfile?.iconEmoji
         )
-        
+
         // P2Pで送信
         if let manager = multipeerManager {
             if let data = try? JSONEncoder().encode(request) {
                 manager.sendFriendRequestData(data, to: deviceName)
             }
         }
-        
+
         print("📤 フレンドリクエスト送信: \(deviceName)")
     }
     
     func receiveFriendRequest(_ request: FriendRequest) {
+        // 宛先チェック（自分宛てでなければスキップ）
+        guard request.recipientDeviceName == UIDevice.current.name else {
+            print("⏭️ 自分宛てではないリクエストをスキップ: \(request.recipientDeviceName)")
+            return
+        }
+
         // ブロック済みデバイスからのリクエストは拒否
         guard !isBlocked(request.senderDeviceName) else {
             print("🚫 ブロック済みデバイスからのリクエストを拒否: \(request.senderDeviceName)")
             return
         }
-        
+
         // 既にフレンドの場合は拒否
         guard !friends.contains(where: { $0.deviceName == request.senderDeviceName }) else {
             print("⚠️ 既にフレンドです: \(request.senderDeviceName)")
             return
         }
-        
+
         // 重複チェック
         guard !pendingRequests.contains(where: { $0.senderDeviceName == request.senderDeviceName }) else {
             print("⚠️ 既にリクエスト済み: \(request.senderDeviceName)")
             return
         }
-        
+
         pendingRequests.append(request)
-        print("📥 フレンドリクエスト受信: \(request.senderDeviceName)")
+        print("📥 フレンドリクエスト受信: \(request.senderDeviceName) -> \(request.recipientDeviceName)")
     }
     
-    func acceptFriendRequest(_ request: FriendRequest) {
+    func acceptFriendRequest(_ request: FriendRequest, via multipeerManager: MultipeerManager? = nil) {
         let newFriend = Friend(
             id: UUID(),
             deviceName: request.senderDeviceName,
@@ -374,10 +465,51 @@ class FriendManager: ObservableObject {
             verifiedMessages: 0,
             unverifiedMessages: 0
         )
-        
+
         addFriend(newFriend)
         pendingRequests.removeAll { $0.id == request.id }
-        print("✅ フレンドリクエストを承認")
+
+        // 承認通知を送信者に送る
+        if let manager = multipeerManager {
+            let response = FriendRequestResponse(
+                requestID: request.id,
+                responderDeviceName: UIDevice.current.name,
+                responderPublicKey: CryptoManager.shared.publicKey.rawRepresentation,
+                accepted: true
+            )
+            if let data = try? JSONEncoder().encode(response) {
+                manager.sendFriendRequestData(data, to: request.senderDeviceName)
+            }
+        }
+
+        // 即座にUI更新をトリガー
+        objectWillChange.send()
+
+        print("✅ フレンドリクエストを承認: \(request.senderDeviceName)")
+    }
+
+    func receiveFriendRequestResponse(_ response: FriendRequestResponse) {
+        if response.accepted {
+            // 相手が承認したので、こちらもフレンドに追加
+            let newFriend = Friend(
+                id: UUID(),
+                deviceName: response.responderDeviceName,
+                publicKeyData: response.responderPublicKey,
+                trustScore: 60,
+                addedDate: Date(),
+                lastSeenDate: Date(),
+                notes: "",
+                isFavorite: false,
+                totalInteractions: 0,
+                verifiedMessages: 0,
+                unverifiedMessages: 0
+            )
+            addFriend(newFriend)
+            objectWillChange.send()
+            print("✅ フレンドリクエストが承認されました: \(response.responderDeviceName)")
+        } else {
+            print("❌ フレンドリクエストが拒否されました: \(response.responderDeviceName)")
+        }
     }
     
     func rejectFriendRequest(_ request: FriendRequest) {
@@ -410,26 +542,75 @@ class FriendManager: ObservableObject {
     }
     
     func receiveProximityCall(_ call: ProximityCall) {
+        // フレンド登録済みユーザーからの呼び出しのみ許可
+        guard friends.contains(where: { $0.deviceName == call.callerDeviceName }) else {
+            print("⚠️ フレンド未登録ユーザーからの呼び出しを拒否: \(call.callerDeviceName)")
+            return
+        }
+
         incomingCalls.append(call)
-        
-        // ハプティクスフィードバック
+
+        // ハプティクスフィードバック（複数回で目立たせる）
         Task { @MainActor in
             let generator = UINotificationFeedbackGenerator()
             generator.notificationOccurred(.warning)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            generator.notificationOccurred(.warning)
         }
-        
+
         print("📲 近接呼び出し受信: \(call.callerDeviceName)")
     }
     
-    func answerCall(_ call: ProximityCall) {
+    func answerCall(_ call: ProximityCall, via multipeerManager: MultipeerManager? = nil) {
         incomingCalls.removeAll { $0.id == call.id }
+
+        // 応答を送信者に送る
+        if let manager = multipeerManager {
+            let response = ProximityCallResponse(
+                callID: call.id,
+                responderDeviceName: UIDevice.current.name,
+                accepted: true,
+                message: "応答しました"
+            )
+            if let data = try? JSONEncoder().encode(response) {
+                manager.sendProximityCallData(data, to: call.callerDeviceName)
+            }
+        }
+
         print("✅ 呼び出しに応答")
     }
-    
-    func dismissCall(_ call: ProximityCall) {
+
+    func dismissCall(_ call: ProximityCall, via multipeerManager: MultipeerManager? = nil) {
         incomingCalls.removeAll { $0.id == call.id }
+
+        // 拒否通知を送信
+        if let manager = multipeerManager {
+            let response = ProximityCallResponse(
+                callID: call.id,
+                responderDeviceName: UIDevice.current.name,
+                accepted: false,
+                message: "応答できません"
+            )
+            if let data = try? JSONEncoder().encode(response) {
+                manager.sendProximityCallData(data, to: call.callerDeviceName)
+            }
+        }
+
         print("❌ 呼び出しを拒否")
     }
+
+    func receiveProximityCallResponse(_ response: ProximityCallResponse) {
+        if response.accepted {
+            print("✅ 近接呼び出しが応答されました: \(response.responderDeviceName)")
+            // チャット開始のための通知を送信
+            acceptedCallResponse = response
+        } else {
+            print("❌ 近接呼び出しが拒否されました: \(response.responderDeviceName)")
+        }
+    }
+
+    // 呼び出し応答を受け取った時に設定される（UIで監視してチャットを開始）
+    @Published var acceptedCallResponse: ProximityCallResponse?
     
     // MARK: - Trust Score
     
@@ -567,6 +748,10 @@ class FriendManager: ObservableObject {
             verifiedMessages: 0,
             unverifiedMessages: 0
         )
+    }
+    
+    func isFriend(_ deviceName: String) -> Bool {
+        return friends.contains(where: { $0.deviceName == deviceName })
     }
 }
 

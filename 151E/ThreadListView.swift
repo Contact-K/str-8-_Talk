@@ -13,10 +13,12 @@ struct ThreadListView: View {
     @State private var navigateToThread = false
     
     private var filteredThreads: [Thread] {
+        // 期限切れでないスレッドのみ表示
+        let activeThreads = multipeerManager.threads.filter { !$0.isExpired }
         if let category = filterCategory {
-            return multipeerManager.threads.filter { $0.category == category }
+            return activeThreads.filter { $0.category == category }
         }
-        return multipeerManager.threads
+        return activeThreads
     }
     
     var body: some View {
@@ -79,26 +81,105 @@ struct ThreadListView: View {
 // MARK: - 水槽背景
 
 struct AquariumBackground: View {
+    @ObservedObject var shopManager = ShopManager.shared
+
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [
-                    Color(red: 0.05, green: 0.20, blue: 0.40),
-                    Color(red: 0.02, green: 0.25, blue: 0.50),
-                    Color(red: 0.03, green: 0.20, blue: 0.45),
-                    Color(red: 0.05, green: 0.15, blue: 0.35)
-                ],
+                colors: themeColors,
                 startPoint: .top,
                 endPoint: .bottom
             )
-            LightRaysView()
+            LightRaysView(theme: shopManager.currentTheme)
+
+            // 桜テーマの場合は桜パーティクルを追加
+            if shopManager.currentTheme == .sakura {
+                SakuraParticlesView()
+            }
         }
     }
+
+    private var themeColors: [Color] {
+        switch shopManager.currentTheme {
+        case .default:
+            return [
+                Color(red: 0.05, green: 0.20, blue: 0.40),
+                Color(red: 0.02, green: 0.25, blue: 0.50),
+                Color(red: 0.03, green: 0.20, blue: 0.45),
+                Color(red: 0.05, green: 0.15, blue: 0.35)
+            ]
+        case .ocean:
+            return [
+                Color(red: 0.00, green: 0.10, blue: 0.30),
+                Color(red: 0.00, green: 0.15, blue: 0.40),
+                Color(red: 0.00, green: 0.12, blue: 0.35),
+                Color(red: 0.00, green: 0.08, blue: 0.25)
+            ]
+        case .sunset:
+            return [
+                Color(red: 0.60, green: 0.30, blue: 0.15),
+                Color(red: 0.50, green: 0.25, blue: 0.20),
+                Color(red: 0.40, green: 0.20, blue: 0.25),
+                Color(red: 0.30, green: 0.15, blue: 0.30)
+            ]
+        case .sakura:
+            return [
+                Color(red: 0.95, green: 0.85, blue: 0.90),
+                Color(red: 0.90, green: 0.75, blue: 0.85),
+                Color(red: 0.85, green: 0.70, blue: 0.80),
+                Color(red: 0.80, green: 0.65, blue: 0.75)
+            ]
+        }
+    }
+}
+
+// MARK: - 桜パーティクル
+
+struct SakuraParticlesView: View {
+    @State private var particles: [SakuraParticle] = []
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            Canvas { context, size in
+                for particle in particles {
+                    let time = timeline.date.timeIntervalSinceReferenceDate
+                    let x = particle.startX + sin(time * particle.swaySpeed + particle.phase) * 30
+                    let y = (particle.startY + CGFloat(time * particle.fallSpeed).truncatingRemainder(dividingBy: size.height + 50))
+
+                    var path = Path()
+                    path.addEllipse(in: CGRect(x: x - 4, y: y - 2, width: 8, height: 4))
+
+                    context.fill(path, with: .color(Color.pink.opacity(0.4)))
+                }
+            }
+        }
+        .onAppear {
+            particles = (0..<20).map { _ in
+                SakuraParticle(
+                    startX: CGFloat.random(in: 0...UIScreen.main.bounds.width),
+                    startY: CGFloat.random(in: -50...UIScreen.main.bounds.height),
+                    fallSpeed: Double.random(in: 20...40),
+                    swaySpeed: Double.random(in: 0.5...1.5),
+                    phase: Double.random(in: 0...(.pi * 2))
+                )
+            }
+        }
+    }
+}
+
+struct SakuraParticle {
+    let startX: CGFloat
+    let startY: CGFloat
+    let fallSpeed: Double
+    let swaySpeed: Double
+    let phase: Double
 }
 
 // MARK: - 光の揺らぎ
 
 struct LightRaysView: View {
+    var theme: ShopManager.AquariumTheme = .default
+
     var body: some View {
         TimelineView(.animation) { timeline in
             Canvas { context, size in
@@ -106,23 +187,34 @@ struct LightRaysView: View {
                 for i in 0..<6 {
                     let baseX = CGFloat(i) * size.width / 5
                     let x = baseX + sin(time * 0.5 + Double(i) * 0.8) * 25
-                    
+
                     var path = Path()
                     path.move(to: CGPoint(x: x - 10, y: 0))
                     path.addLine(to: CGPoint(x: x + 80, y: size.height))
                     path.addLine(to: CGPoint(x: x - 80, y: size.height))
                     path.closeSubpath()
-                    
+
                     context.fill(
                         path,
                         with: .linearGradient(
-                            Gradient(colors: [.white.opacity(0.06), .white.opacity(0.01)]),
+                            Gradient(colors: rayColors),
                             startPoint: CGPoint(x: x, y: 0),
                             endPoint: CGPoint(x: x, y: size.height)
                         )
                     )
                 }
             }
+        }
+    }
+
+    private var rayColors: [Color] {
+        switch theme {
+        case .default, .ocean:
+            return [.white.opacity(0.06), .white.opacity(0.01)]
+        case .sunset:
+            return [Color.orange.opacity(0.08), Color.orange.opacity(0.02)]
+        case .sakura:
+            return [Color.pink.opacity(0.08), Color.pink.opacity(0.02)]
         }
     }
 }
@@ -415,27 +507,54 @@ struct AquariumHeaderView: View {
                         }
                     }
                     
-                    // 作成ボタン
+                    // 作成ボタン（Liquid Glass）
                     Button(action: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         withAnimation(.spring(response: 0.3)) { showCreateThread = true }
                     }) {
                         ZStack {
+                            // Glass背景
+                            Circle()
+                                .fill(.ultraThinMaterial)
+                                .frame(width: 44, height: 44)
+
                             Circle()
                                 .fill(
                                     LinearGradient(
-                                        colors: [Color.cyan.opacity(0.8), Color.blue.opacity(0.6)],
+                                        colors: [Color.cyan.opacity(0.5), Color.blue.opacity(0.3)],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     )
                                 )
                                 .frame(width: 44, height: 44)
-                                .shadow(color: Color.cyan.opacity(0.5), radius: 8, x: 0, y: 4)
-                            
+
+                            // 上部ハイライト
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.3), Color.clear],
+                                        startPoint: .top,
+                                        endPoint: .center
+                                    )
+                                )
+                                .frame(width: 44, height: 44)
+
+                            Circle()
+                                .stroke(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.4), Color.cyan.opacity(0.2)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 1
+                                )
+                                .frame(width: 44, height: 44)
+
                             Image(systemName: "plus")
                                 .font(.system(size: 20, weight: .bold))
                                 .foregroundColor(.white)
                         }
+                        .shadow(color: Color.cyan.opacity(0.4), radius: 8, x: 0, y: 4)
                     }
                 }
             }
@@ -643,23 +762,43 @@ struct FishDetailCard: View {
 
 struct PreviewMessageRow: View {
     let message: Message
-    
+
+    private var anonymousIcon: String {
+        AnonymousAvatar.getIcon(for: message.senderID)
+    }
+
+    private var anonymousName: String {
+        let hash = abs(message.senderID.hashValue)
+        let adjectives = ["通りすがりの", "ふらっと", "そこらの", "なんとなく", "偶然の"]
+        let nouns = ["魚", "カニ", "イカ", "タコ", "クラゲ", "エビ", "亀", "イルカ", "クジラ", "サメ"]
+        let adj = adjectives[hash % adjectives.count]
+        let noun = nouns[(hash / adjectives.count) % nouns.count]
+        return adj + noun
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(message.senderID)
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.white.opacity(0.8))
-                Spacer()
-                Text(message.timestamp, style: .relative)
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.5))
+        HStack(alignment: .top, spacing: 10) {
+            Text(anonymousIcon)
+                .font(.system(size: 20))
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(.white.opacity(0.8)))
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(anonymousName)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.8))
+                    Spacer()
+                    Text(message.timestamp, style: .relative)
+                        .font(.caption2)
+                        .foregroundColor(.white.opacity(0.5))
+                }
+
+                Text(message.content)
+                    .font(.callout)
+                    .foregroundColor(.white.opacity(0.9))
+                    .lineLimit(2)
             }
-            
-            Text(message.content)
-                .font(.callout)
-                .foregroundColor(.white.opacity(0.9))
-                .lineLimit(2)
         }
         .padding(12)
         .background(Color.white.opacity(0.08))
